@@ -151,7 +151,81 @@ void readChip(const Chip &chip, const QString &section, QVariantList &out) {
 
 } // namespace
 
-Hardware::Hardware(HardwareRoots roots) : m_roots(std::move(roots)) { m_lastCpu = readCpuTimes(); }
+Hardware::Hardware(HardwareRoots roots) : m_roots(std::move(roots)) {
+    m_lastCpu = readCpuTimes();
+    m_lastDisk = readDiskCounters();
+    m_lastNetwork = readNetworkCounters();
+    m_clock.start();
+}
+
+namespace {
+const QRegularExpression &notADisk() {
+    static const QRegularExpression skip("^(loop|ram|zram|dm-|md|sr|fd)");
+    return skip;
+}
+} // namespace
+
+QList<Hardware::Disk> Hardware::disks() const {
+    QList<Disk> found;
+    const QString block = m_roots.sys + "/block";
+    for (const QString &name : QDir(block).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
+        if (notADisk().match(name).hasMatch())
+            continue;
+        double sectors = 0;
+        if (!readNumber(block + "/" + name + "/size", &sectors) || sectors <= 0)
+            continue;
+        QString model = readText(block + "/" + name + "/device/model");
+        if (model.isEmpty())
+            model = name;
+        found << Disk{name, model, canonical(block + "/" + name + "/device")};
+    }
+    return found;
+}
+
+QHash<QString, Hardware::Counters> Hardware::readDiskCounters() const {
+    // major minor name reads merged sectors-read ms writes merged sectors-written …;
+    // a sector here is always 512 bytes, whatever the drive's own.
+    QHash<QString, Counters> counters;
+    QFile file(m_roots.proc + "/diskstats");
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return counters;
+    for (const QString &line : QString::fromUtf8(file.readAll()).split('\n')) {
+        const QStringList f = line.simplified().split(' ');
+        if (f.size() >= 10)
+            counters.insert(f[2], Counters{f[5].toDouble() * 512, f[9].toDouble() * 512});
+    }
+    return counters;
+}
+
+QHash<QString, Hardware::Counters> Hardware::readNetworkCounters() const {
+    // "  wlp3s0: rx-bytes packets … (8 receive fields) tx-bytes …"
+    QHash<QString, Counters> counters;
+    QFile file(m_roots.proc + "/net/dev");
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return counters;
+    for (const QString &line : QString::fromUtf8(file.readAll()).split('\n')) {
+        const int colon = line.indexOf(':');
+        if (colon < 0)
+            continue;
+        const QStringList f = line.mid(colon + 1).simplified().split(' ');
+        if (f.size() >= 9)
+            counters.insert(line.left(colon).trimmed(), Counters{f[0].toDouble(), f[8].toDouble()});
+    }
+    return counters;
+}
+
+QStringList Hardware::networkInterfaces() const {
+    // Real network cards, connected: not loopback, bridges, containers' veths
+    // or a cable that isn't plugged in.
+    QStringList found;
+    const QString net = m_roots.sys + "/class/net";
+    for (const QString &name : QDir(net).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
+        const QString dir = net + "/" + name;
+        if (QFileInfo::exists(dir + "/device") && readText(dir + "/operstate") == "up")
+            found << name;
+    }
+    return found;
+}
 
 QHash<QString, Hardware::CpuTimes> Hardware::readCpuTimes() const {
     QHash<QString, CpuTimes> times;
@@ -369,9 +443,8 @@ QVariantList Hardware::summary() {
     {
         QVariantList rows;
         const QString block = sys + "/block";
-        static const QRegularExpression skip("^(loop|ram|zram|dm-|md|sr|fd)");
         for (const QString &disk : QDir(block).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::System)) {
-            if (skip.match(disk).hasMatch())
+            if (notADisk().match(disk).hasMatch())
                 continue;
             const QString dir = block + "/" + disk + "/";
             double sectors = 0;
@@ -441,11 +514,15 @@ QVariantList Hardware::summary() {
     return cards;
 }
 
-QVariantList Hardware::sample() {
+QVariantList Hardware::sample() { return sample(m_clock.elapsed()); }
+
+QVariantList Hardware::sample(qint64 msecs) {
     QVariantList out;
     sampleCpu(out);
     sampleMemory(out);
     sampleGpus(out);
+    sampleDisks(out, msecs);
+    sampleNetwork(out, msecs);
     sampleHwmon(out);
     sampleBatteries(out);
     return out;
@@ -629,6 +706,51 @@ void Hardware::sampleGpus(QVariantList &out) {
     }
 }
 
+void Hardware::sampleDisks(QVariantList &out, qint64 msecs) {
+    const QHash<QString, Counters> now = readDiskCounters();
+    const double seconds = (msecs - m_lastDiskTime) / 1000.0;
+    const QList<Chip> allChips = chips(m_roots.sys);
+    QHash<QString, int> taken;
+    for (const Disk &disk : disks()) {
+        QString section = disk.model;
+        if (const int n = ++taken[section]; n > 1)
+            section += " #" + QString::number(n);
+        // The drive's temperature, from the chip on the same device.
+        for (const Chip &chip : allChips)
+            if (!disk.device.isEmpty() && chip.device == disk.device)
+                readChip(chip, section, out);
+        if (!now.contains(disk.name) || !m_lastDisk.contains(disk.name) || seconds <= 0)
+            continue;
+        const Counters a = m_lastDisk[disk.name], b = now[disk.name];
+        const QString key = "disk:" + disk.name + "/";
+        // A counter that went backwards was reset; skip it this once.
+        if (b.in >= a.in)
+            out << number(key + "read", section, tr("Read"), (b.in - a.in) / seconds / 1e6, "MB/s", 2);
+        if (b.out >= a.out)
+            out << number(key + "write", section, tr("Write"), (b.out - a.out) / seconds / 1e6, "MB/s", 2);
+    }
+    m_lastDisk = now;
+    m_lastDiskTime = msecs;
+}
+
+void Hardware::sampleNetwork(QVariantList &out, qint64 msecs) {
+    const QHash<QString, Counters> now = readNetworkCounters();
+    const double seconds = (msecs - m_lastNetworkTime) / 1000.0;
+    for (const QString &name : networkInterfaces()) {
+        if (!now.contains(name) || !m_lastNetwork.contains(name) || seconds <= 0)
+            continue;
+        const Counters a = m_lastNetwork[name], b = now[name];
+        const QString section = tr("Network: %1").arg(name);
+        const QString key = "net:" + name + "/";
+        if (b.in >= a.in)
+            out << number(key + "down", section, tr("Download"), (b.in - a.in) / seconds / 1e6, "MB/s", 2);
+        if (b.out >= a.out)
+            out << number(key + "up", section, tr("Upload"), (b.out - a.out) / seconds / 1e6, "MB/s", 2);
+    }
+    m_lastNetwork = now;
+    m_lastNetworkTime = msecs;
+}
+
 QString Hardware::hwmonSection(const QString &dir, const QString &name) const {
     if (name == "nvme" || name == "drivetemp") {
         const QString model = readText(dir + "/device/model");
@@ -646,12 +768,16 @@ QString Hardware::hwmonSection(const QString &dir, const QString &name) const {
 }
 
 void Hardware::sampleHwmon(QVariantList &out) {
-    QSet<QString> gpuPaths;
+    // Chips already shown with their processor, GPU or drive.
+    QSet<QString> shown;
     for (const Gpu &gpu : gpus())
-        gpuPaths.insert(gpu.path);
+        shown.insert(gpu.path);
+    for (const Disk &disk : disks())
+        if (!disk.device.isEmpty())
+            shown.insert(disk.device);
     QHash<QString, int> taken;
     for (const Chip &chip : chips(m_roots.sys)) {
-        if (isCpuChip(chip.name) || gpuPaths.contains(chip.device))
+        if (isCpuChip(chip.name) || shown.contains(chip.device))
             continue;
         QString section = hwmonSection(chip.dir, chip.name);
         // Two drives of one model, or two thermal zones, each get a section.

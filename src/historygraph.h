@@ -15,6 +15,9 @@ class HistoryGraph : public QQuickPaintedItem {
     Q_PROPERTY(SensorModel *source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(QString key READ key WRITE setKey NOTIFY keyChanged)
     Q_PROPERTY(int span READ span WRITE setSpan NOTIFY spanChanged)
+    // °C scales around the readings with a warning line; anything else, such
+    // as MB/s, scales up from zero.
+    Q_PROPERTY(QString unit READ unit WRITE setUnit NOTIFY unitChanged)
     Q_PROPERTY(QColor lineColor MEMBER m_lineColor WRITE setLineColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor hotColor MEMBER m_hotColor WRITE setHotColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor WRITE setGridColor NOTIFY colorsChanged)
@@ -34,6 +37,8 @@ public:
     void setKey(const QString &key);
     int span() const { return m_span; }
     void setSpan(int seconds);
+    QString unit() const { return m_unit; }
+    void setUnit(const QString &unit);
     void setLineColor(const QColor &c) { setColor(m_lineColor, c); }
     void setHotColor(const QColor &c) { setColor(m_hotColor, c); }
     void setGridColor(const QColor &c) { setColor(m_gridColor, c); }
@@ -56,6 +61,7 @@ signals:
     void sourceChanged();
     void keyChanged();
     void spanChanged();
+    void unitChanged();
     void colorsChanged();
     void statsChanged();
 
@@ -69,6 +75,7 @@ private:
     QPointer<SensorModel> m_source;
     QString m_key;
     int m_span = 300;
+    QString m_unit = "°C";
     QColor m_lineColor = QColor("#FFD60A");
     QColor m_hotColor = QColor("#f7768e");
     QColor m_gridColor = QColor("#3a3a40");

@@ -13,10 +13,14 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <unistd.h>
+
 #include "backend.h"
 #include "cli.h"
 #include "hardware.h"
 #include "historygraph.h"
+#include "processes.h"
+#include "processmodel.h"
 #include "sensormodel.h"
 #include "theme.h"
 #include "translator.h"
@@ -173,8 +177,21 @@ QString procStat(qint64 busy, qint64 idle) {
         .arg(busy).arg(idle).arg(busy / 2).arg(idle / 2);
 }
 
+// One process's /proc/<pid>/stat line; the fields Rig reads are named.
+QByteArray processStat(int pid, const QByteArray &name, qint64 flags, qint64 utime, qint64 stime, int threads,
+                       qint64 started, qint64 rssPages) {
+    return QString("%1 (%2) S 1 %1 %1 0 -1 %3 100 0 0 0 %4 %5 0 0 20 0 %6 0 %7 104857600 %8 0 0 0\n")
+        .arg(pid).arg(QString::fromUtf8(name)).arg(flags).arg(utime).arg(stime).arg(threads).arg(started).arg(rssPages)
+        .toUtf8();
+}
+
+// IDs above the kernel's largest, so nothing a test sends can reach a real process.
+constexpr int editorPid = 9000001;
+constexpr int kernelPid = 9000002;
+
 // A small machine in a temp directory: a CPU with a coretemp chip, an NVMe
-// drive, 16 GiB of memory, and an NVIDIA GPU that is asleep.
+// drive, 16 GiB of memory, an NVIDIA GPU that is asleep, a network card, and
+// two processes, one of them a kernel thread.
 HardwareRoots fakeMachine(const QString &root) {
     QDir dir(root);
     const QString sys = root + "/sys", proc = root + "/proc";
@@ -220,6 +237,31 @@ HardwareRoots fakeMachine(const QString &root) {
                              "\t1c8c  GP107M [GeForce GTX 1050 Ti Mobile]\n\t\t1234 5678  Subsystem\n"
                              "10df  Emulex Corporation\n");
     write(root + "/os-release", "NAME=Example\nPRETTY_NAME=\"Example Linux\"\n");
+
+    // The drive behind the nvme chip, and its I/O counters.
+    dir.mkpath("sys/block/nvme0n1");
+    write(sys + "/block/nvme0n1/size", "2000000\n");
+    link(sys + "/devices/nvme0", sys + "/block/nvme0n1/device");
+    write(proc + "/diskstats", "259 0 nvme0n1 10 0 2000 5 20 0 4000 9 0 0 0 0 0 0 0 0 0\n"
+                               "  7 0 loop0 1 0 8 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+    // A connected card, and loopback, which isn't one.
+    dir.mkpath("sys/class/net/eth0");
+    dir.mkpath("sys/class/net/lo");
+    dir.mkpath("sys/devices/pci/0000:02:00.0");
+    link(sys + "/devices/pci/0000:02:00.0", sys + "/class/net/eth0/device");
+    write(sys + "/class/net/eth0/operstate", "up\n");
+    write(sys + "/class/net/lo/operstate", "unknown\n");
+    dir.mkpath("proc/net");
+    write(proc + "/net/dev", "Inter-|   Receive |  Transmit\n face |bytes packets|bytes\n"
+                             "    lo: 5000 10 0 0 0 0 0 0 5000 10 0 0 0 0 0 0\n"
+                             "  eth0: 1000000 10 0 0 0 0 0 0 500000 10 0 0 0 0 0 0\n");
+
+    // An editor, and a kernel thread the list leaves out.
+    dir.mkpath("proc/" + QString::number(editorPid));
+    write(proc + "/" + QString::number(editorPid) + "/stat", processStat(editorPid, "editor", 0, 250, 50, 3, 12345, 2560));
+    write(proc + "/" + QString::number(editorPid) + "/cmdline", QByteArray("/usr/bin/editor\0notes.txt\0", 26));
+    dir.mkpath("proc/" + QString::number(kernelPid));
+    write(proc + "/" + QString::number(kernelPid) + "/stat", processStat(kernelPid, "kworker/0:1", 0x00200000, 0, 0, 1, 5, 0));
 
     HardwareRoots roots;
     roots.sys = sys;
@@ -392,9 +434,9 @@ private slots:
         QVERIFY(!model.history("g"));
         QVERIFY(!model.history("nothing"));
 
-        // Only temperatures are graphed.
-        QCOMPARE(model.temperatures().size(), 1);
-        QCOMPARE(model.temperatures().first().toMap().value("key").toString(), QString("t"));
+        // Temperatures and rates are graphed; a percentage isn't.
+        QCOMPARE(model.graphed().size(), 1);
+        QCOMPARE(model.graphed().first().toMap().value("key").toString(), QString("t"));
 
         model.update(sample(50), SensorModel::keep + 500);
         QCOMPARE(model.history("t")->size(), 2);
@@ -431,6 +473,114 @@ private slots:
 
         graph.setKey("missing");
         QVERIFY(!graph.hasData());
+    }
+
+    void hardwareMeasuresDiskAndNetworkRates() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        Hardware hardware(roots);
+        // Two seconds later: 4 MB more read, 2 MB written, 3 MB down, 1 MB up.
+        QVERIFY(write(roots.proc + "/diskstats", "259 0 nvme0n1 10 0 9812.5 5 20 0 7906.25 9 0 0 0 0 0 0 0 0 0\n"));
+        QVERIFY(write(roots.proc + "/net/dev", "  eth0: 4000000 10 0 0 0 0 0 0 1500000 10 0 0 0 0 0 0\n"));
+        const QVariantList sample = hardware.sample(2000);
+
+        const QVariantMap read = reading(sample, "disk:nvme0n1/read");
+        QCOMPARE(read.value("section").toString(), QString("Fake SSD 1TB"));
+        QCOMPARE(read.value("unit").toString(), QString("MB/s"));
+        QCOMPARE(read.value("value").toDouble(), 2.0);
+        QCOMPARE(reading(sample, "disk:nvme0n1/write").value("value").toDouble(), 1.0);
+        QCOMPARE(reading(sample, "net:eth0/down").value("value").toDouble(), 1.5);
+        QCOMPARE(reading(sample, "net:eth0/up").value("value").toDouble(), 0.5);
+        QCOMPARE(reading(sample, "net:eth0/down").value("section").toString(), QString("Network: eth0"));
+        QVERIFY(reading(sample, "net:lo/down").isEmpty());
+        QVERIFY(reading(sample, "disk:loop0/read").isEmpty());
+
+        // The drive's temperature and traffic share its section.
+        QCOMPARE(reading(sample, "hwmon:hwmon1/temp1").value("section").toString(), QString("Fake SSD 1TB"));
+        QStringList sections;
+        for (const QVariant &r : sample)
+            if (sections.isEmpty() || sections.last() != r.toMap().value("section").toString())
+                sections << r.toMap().value("section").toString();
+        QCOMPARE(sections.removeDuplicates(), 0);
+
+        // A counter that went backwards was reset, and is skipped once.
+        QVERIFY(write(roots.proc + "/net/dev", "  eth0: 10 10 0 0 0 0 0 0 1500000 10 0 0 0 0 0 0\n"));
+        const QVariantList after = hardware.sample(3000);
+        QVERIFY(reading(after, "net:eth0/down").isEmpty());
+        QCOMPARE(reading(after, "net:eth0/up").value("value").toDouble(), 0.0);
+    }
+
+    void processesListProgramsNotKernelThreads() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        Processes processes(roots.proc);
+        QVariantList first = processes.sample(0);
+        QCOMPARE(first.size(), 1);
+        QVariantMap editor = first.first().toMap();
+        QCOMPARE(editor.value("pid").toInt(), editorPid);
+        QCOMPARE(editor.value("name").toString(), QString("editor"));
+        QCOMPARE(editor.value("command").toString(), QString("/usr/bin/editor notes.txt"));
+        QCOMPARE(editor.value("threads").toInt(), 3);
+        QCOMPARE(editor.value("started").toLongLong(), 12345);
+        QCOMPARE(editor.value("memory").toDouble(), 2560.0 * double(sysconf(_SC_PAGESIZE)));
+        QCOMPARE(editor.value("cpu").toDouble(), 0.0);
+
+        // A second later it ran a further 100 ticks, on a machine of two threads.
+        QVERIFY(write(roots.proc + "/" + QString::number(editorPid) + "/stat",
+                      processStat(editorPid, "editor", 0, 330, 70, 3, 12345, 2560)));
+        editor = processes.sample(1000).first().toMap();
+        QCOMPARE(editor.value("cpu").toDouble(), 100.0 * 100 / double(sysconf(_SC_CLK_TCK)) / 2);
+
+        // After a reset, the share starts over rather than averaging the gap.
+        processes.reset();
+        QCOMPARE(processes.sample(60000).first().toMap().value("cpu").toDouble(), 0.0);
+    }
+
+    void endingAProcessChecksItIsTheSameOne() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        using R = Processes::EndResult;
+        QCOMPARE(Processes::end(roots.proc, 1, 0, false), R::Refused);
+        QCOMPARE(Processes::end(roots.proc, 0, 0, false), R::Refused);
+        QCOMPARE(Processes::end(roots.proc, -1, 0, true), R::Refused);
+        // Started at another time: its ID went to someone else.
+        QCOMPARE(Processes::end(roots.proc, editorPid, 99, false), R::Replaced);
+        QCOMPARE(Processes::end(roots.proc, 9000003, 0, false), R::Gone);
+        // The right one, but no such process really runs: it has gone.
+        QCOMPARE(Processes::end(roots.proc, editorPid, 12345, false), R::Gone);
+    }
+
+    void processModelFiltersAndSorts() {
+        ProcessModel model;
+        auto process = [](int pid, const QString &name, const QString &user, double cpu, double memory) {
+            return QVariantMap{{"pid", pid},   {"name", name},     {"user", user},    {"command", "/bin/" + name},
+                               {"cpu", cpu},   {"memory", memory}, {"threads", 1},    {"started", pid * 10}};
+        };
+        model.update({process(30, "zsh", "ada", 0.5, 4e6), process(10, "Firefox", "ada", 12, 9e8),
+                      process(20, "sshd", "root", 0, 6e6)});
+        QCOMPARE(model.count(), 3);
+        QCOMPARE(model.get(0).value("name").toString(), QString("Firefox"));
+        QCOMPARE(model.rowOf(20), 2);
+
+        model.setSortBy("memory");
+        QCOMPARE(model.rowOf(20), 1);
+        model.setSortBy("name");
+        QCOMPARE(model.get(0).value("name").toString(), QString("Firefox"));
+        QCOMPARE(model.get(2).value("name").toString(), QString("zsh"));
+        model.setSortBy("nonsense");
+        QCOMPARE(model.sortBy(), QString("name"));
+
+        model.setFilter("ROOT");
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.total(), 3);
+        model.setFilter("30");
+        QCOMPARE(model.get(0).value("pid").toInt(), 30);
+        model.setFilter("bin/fire");
+        QCOMPARE(model.count(), 1);
+        model.setFilter("");
+        QCOMPARE(model.count(), 3);
+        QCOMPARE(model.rowOf(99), -1);
+        QVERIFY(model.get(7).isEmpty());
     }
 
     void hotTemperaturesStandOut() {
@@ -691,7 +841,8 @@ private slots:
         // The graphs: one per temperature, over the last five minutes.
         QTest::keyClick(window, '3');
         QCOMPARE(window->property("mode").toInt(), 2);
-        QTRY_COMPARE(backend.sensors()->temperatures().size(), 3);
+        // Three temperatures, the drive's reads and writes, the card's traffic.
+        QTRY_COMPARE(backend.sensors()->graphed().size(), 7);
         auto *span = item(window->contentItem(), "spanLabel");
         QVERIFY(span);
         QCOMPARE(span->property("text").toString(), QString("Last 5 minutes"));
@@ -701,7 +852,46 @@ private slots:
         QTest::keyClick(window, '+');
         QCOMPARE(span->property("text").toString(), QString("Last 1 minute"));
         QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->property("mode").toInt(), 3);
+
+        // The processes: read only while shown, kernel threads left out.
+        QVERIFY(backend.processesShown());
+        auto *processList = item(window->contentItem(), "processList");
+        QVERIFY(processList);
+        QTRY_COMPARE(processList->property("count").toInt(), 1);
+        auto *processCount = item(window->contentItem(), "processCount");
+        QCOMPARE(processCount->property("text").toString(), QString("1 process"));
+        QTest::keyClick(window, 'M');
+        QCOMPARE(backend.processes()->sortBy(), QString("memory"));
+
+        // Typing a filter: single keys go to the field, not the shortcuts.
+        auto *filter = item(window->contentItem(), "filterField");
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(filter->hasActiveFocus());
+        QTest::keyClick(window, 'q');
+        QTest::keyClick(window, '2');
+        QCOMPARE(window->property("mode").toInt(), 3);
+        QCOMPARE(backend.processes()->filter(), QString("q2"));
+        QCOMPARE(processList->property("count").toInt(), 0);
+        QCOMPARE(processCount->property("text").toString(), QString("0 of 1 shown"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.processes()->filter(), QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!filter->hasActiveFocus());
+
+        // K asks before ending; Escape leaves the process alone.
+        auto *endDialog = window->findChild<QObject *>("endDialog");
+        QVERIFY(endDialog);
+        QTest::keyClick(window, 'K');
+        QTRY_VERIFY(endDialog->property("opened").toBool());
+        QTest::keyClick(window, 'Q');
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!endDialog->property("visible").toBool());
+        QCOMPARE(item(window->contentItem(), "processMessage")->property("text").toString(), QString());
+
+        QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->property("mode").toInt(), 0);
+        QVERIFY(!backend.processesShown());
         QTest::keyClick(window, '2');
 
         QTest::keyClick(window, 'R');

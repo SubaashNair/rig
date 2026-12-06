@@ -73,16 +73,17 @@ const QList<QPointF> *SensorModel::history(const QString &key) const {
 
 void SensorModel::indexRows() {
     m_index.clear();
-    QVariantList temperatures;
+    QVariantList graphed;
     for (int i = 0; i < m_rows.size(); ++i) {
-        m_index.insert(m_rows[i].key, i);
-        if (m_rows[i].unit == "°C")
-            temperatures << QVariantMap{{"key", m_rows[i].key}, {"section", m_rows[i].section},
-                                        {"label", m_rows[i].label}};
+        const Row &r = m_rows[i];
+        m_index.insert(r.key, i);
+        if (r.hasValue && isGraphed(r.unit))
+            graphed << QVariantMap{{"key", r.key},   {"section", r.section},   {"label", r.label},
+                                   {"unit", r.unit}, {"decimals", r.decimals}};
     }
-    if (temperatures != m_temperatures) {
-        m_temperatures = temperatures;
-        emit temperaturesChanged();
+    if (graphed != m_graphed) {
+        m_graphed = graphed;
+        emit graphedChanged();
     }
 }
 

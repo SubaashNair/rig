@@ -42,6 +42,14 @@ void HistoryGraph::setSpan(int seconds) {
     refresh();
 }
 
+void HistoryGraph::setUnit(const QString &unit) {
+    if (m_unit == unit)
+        return;
+    m_unit = unit;
+    emit unitChanged();
+    update();
+}
+
 void HistoryGraph::setColor(QColor &member, const QColor &c) {
     if (member == c)
         return;
@@ -96,18 +104,34 @@ void HistoryGraph::paint(QPainter *painter) {
     if (!m_source || points.isEmpty())
         return;
 
-    // The scale: whole steps around what's in view, at least 10 degrees tall,
-    // so a steady reading doesn't look like a storm.
     double lo = m_lowest, hi = m_highest;
     for (const QPointF &p : points) {
         lo = qMin(lo, p.y());
         hi = qMax(hi, p.y());
     }
-    const double step = hi - lo <= 15 ? 5 : hi - lo <= 40 ? 10 : 20;
-    lo = std::floor((lo - 1) / step) * step;
-    hi = std::ceil((hi + 1) / step) * step;
-    if (hi - lo < 2 * step)
-        hi = lo + 2 * step;
+    const QLocale locale;
+    const bool degrees = m_unit == "°C";
+    double step;
+    int decimals = 0;
+    if (degrees) {
+        // Whole steps around what's in view, at least 10 degrees tall, so a
+        // steady reading doesn't look like a storm.
+        step = hi - lo <= 15 ? 5 : hi - lo <= 40 ? 10 : 20;
+        lo = std::floor((lo - 1) / step) * step;
+        hi = std::ceil((hi + 1) / step) * step;
+        if (hi - lo < 2 * step)
+            hi = lo + 2 * step;
+    } else {
+        // A rate starts at nothing; the top is a round 1, 2 or 5 above the
+        // busiest moment, and a quiet line stays near the floor of 1.
+        lo = 0;
+        const double top = qMax(hi, 1.0);
+        const double magnitude = std::pow(10.0, std::floor(std::log10(top)));
+        step = top / magnitude <= 2 ? magnitude / 2 : top / magnitude <= 5 ? magnitude : magnitude * 2;
+        hi = std::ceil(top / step) * step;
+        decimals = step < 1 ? 1 : 0;
+    }
+    auto label = [&](double v) { return locale.toString(v, 'f', decimals) + (degrees ? "°" : ""); };
 
     // Room on the left for the scale's labels. Time runs left to right in
     // every language, as on a clock's chart, so this isn't mirrored.
@@ -115,8 +139,7 @@ void HistoryGraph::paint(QPainter *painter) {
     font.setPixelSize(11);
     painter->setFont(font);
     const QFontMetricsF metrics(font);
-    const QLocale locale;
-    const double labelWidth = metrics.horizontalAdvance(locale.toString(int(hi)) + "°") + 8;
+    const double labelWidth = metrics.horizontalAdvance(label(hi)) + 8;
     const QRectF plot(labelWidth, metrics.height() / 2, width() - labelWidth - 2, height() - metrics.height());
     if (plot.width() <= 10 || plot.height() <= 10)
         return;
@@ -137,9 +160,9 @@ void HistoryGraph::paint(QPainter *painter) {
         painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
         painter->setPen(m_textColor);
         painter->drawText(QRectF(0, y - metrics.height() / 2, labelWidth - 6, metrics.height()),
-                          Qt::AlignRight | Qt::AlignVCenter, locale.toString(int(v)) + "°");
+                          Qt::AlignRight | Qt::AlignVCenter, label(v));
     }
-    if (hi >= hot && lo < hot) {
+    if (degrees && hi >= hot && lo < hot) {
         const double y = plot.bottom() - (hot - lo) / (hi - lo) * plot.height();
         painter->setPen(QPen(m_hotColor, 1, Qt::DashLine));
         painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));

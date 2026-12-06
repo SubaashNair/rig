@@ -30,11 +30,24 @@ public:
     // for a number, or { key, section, label, text } for a state. Keys stay
     // the same from one sample to the next; labels follow the language.
     QVariantList sample();
+    // The same, taken at this many milliseconds since the Hardware was made,
+    // which is what disk and network rates are worked out from. Tests pass
+    // their own times.
+    QVariantList sample(qint64 msecs);
 
 private:
     struct CpuTimes {
         qint64 idle = 0;
         qint64 total = 0;
+    };
+    struct Counters {
+        double in = 0;  // bytes read, or received
+        double out = 0; // bytes written, or sent
+    };
+    struct Disk {
+        QString name;   // nvme0n1
+        QString model;
+        QString device; // canonical path, which its temperature chip shares
     };
     struct Gpu {
         QString path; // the PCI device directory
@@ -49,7 +62,13 @@ private:
     void sampleCpu(QVariantList &out);
     void sampleMemory(QVariantList &out);
     void sampleGpus(QVariantList &out);
+    void sampleDisks(QVariantList &out, qint64 msecs);
+    void sampleNetwork(QVariantList &out, qint64 msecs);
     void sampleHwmon(QVariantList &out);
+    QList<Disk> disks() const;
+    QHash<QString, Counters> readDiskCounters() const;
+    QHash<QString, Counters> readNetworkCounters() const;
+    QStringList networkInterfaces() const;
     void sampleBatteries(QVariantList &out);
     QString hwmonSection(const QString &dir, const QString &name) const;
 
@@ -60,4 +79,7 @@ private:
     bool m_gpusRead = false;
     double m_lastEnergy = -1;
     QElapsedTimer m_energyClock;
+    QElapsedTimer m_clock;
+    QHash<QString, Counters> m_lastDisk, m_lastNetwork;
+    qint64 m_lastDiskTime = 0, m_lastNetworkTime = 0;
 };

@@ -13,8 +13,9 @@
 class SensorModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
-    // The temperature rows, as { key, section, label }, for the graphs.
-    Q_PROPERTY(QVariantList temperatures READ temperatures NOTIFY temperaturesChanged)
+    // The rows worth a graph, temperatures and throughput, as { key,
+    // section, label, unit, decimals }.
+    Q_PROPERTY(QVariantList graphed READ graphed NOTIFY graphedChanged)
 
 public:
     enum Role {
@@ -38,7 +39,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return int(m_rows.size()); }
 
-    QVariantList temperatures() const { return m_temperatures; }
+    QVariantList graphed() const { return m_graphed; }
+    static bool isGraphed(const QString &unit) { return unit == "°C" || unit == "MB/s"; }
 
     // Takes a sample from Hardware::sample(), taken now or, in tests, at
     // this many milliseconds since the model was made.
@@ -62,7 +64,7 @@ public:
 
 signals:
     void countChanged();
-    void temperaturesChanged();
+    void graphedChanged();
     // After every sample, once the rows hold it.
     void sampled();
 
@@ -80,7 +82,7 @@ private:
 
     QList<Row> m_rows;
     QHash<QString, int> m_index;
-    QVariantList m_temperatures;
+    QVariantList m_graphed;
     QElapsedTimer m_clock;
     qint64 m_latest = 0;
 };

@@ -2,9 +2,14 @@
 
 ![Rig's sensors table](docs/screenshot.png)
 
-What's in your machine, and how hot, fast and busy it is right now. Rig is a hardware monitor for [Omarchy](https://omarchy.org) in the spirit of HWiNFO: a summary of the processor, board, memory, graphics, storage and battery, one table of every sensor with its current, lowest, highest and average value, and a graph of every temperature over the last 1 to 30 minutes.
+What's in your machine, how hot, fast and busy it is, and what's keeping it busy. Rig is a system monitor for [Omarchy](https://omarchy.org) in the spirit of HWiNFO and btop together:
 
-Everything comes from sysfs and procfs, so it needs no root and no daemon. NVIDIA GPUs are read with `nvidia-smi`, but only while they're awake: a GPU that's runtime-suspended shows as asleep, and Rig doesn't wake it to read it. A reading the kernel keeps root-only, such as RAPL package power, is shown as that, not left out.
+- **Summary**: the processor, board, memory, graphics, storage and battery.
+- **Sensors**: every temperature, clock, load, fan and voltage, each drive's reads and writes, and each network card's traffic, with current, lowest, highest and average.
+- **Graphs**: every temperature and every drive's and card's traffic over the last 1 to 30 minutes.
+- **Processes**: what's running, by CPU, memory, name, ID or user, filtered as you type, and ended from the keyboard after a confirmation.
+
+Everything comes from sysfs and procfs, so it needs no root and no daemon. Ending a process checks that its ID still belongs to the process you picked, so a program that started since under a reused ID is never ended by mistake; processes of other users and the system can't be ended from it. NVIDIA GPUs are read with `nvidia-smi`, but only while they're awake: a GPU that's runtime-suspended shows as asleep, and Rig doesn't wake it to read it. A reading the kernel keeps root-only, such as RAPL package power, is shown as that, not left out.
 
 It samples every second while the window is in front and every five seconds behind other windows, so the highest temperature still catches the game or build that ran in the meantime. It follows the Omarchy theme and language live.
 
@@ -14,12 +19,16 @@ It samples every second while the window is in front and every five seconds behi
 | --- | --- |
 | `1` | Show the summary |
 | `2` | Show the sensors |
-| `3` | Show the temperature graphs |
+| `3` | Show the graphs |
+| `4` | Show the processes |
 | `Tab` | Switch between them |
 | `-` `+` | Show more or less time in the graphs |
 | `Space` | Pause or resume the readings |
 | `R` | Reset lowest, highest and average |
-| `↑` `↓` `PgUp` `PgDn` `Home` `End` | Scroll |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | Scroll, or move through the processes |
+| `/` | Filter the processes (`Esc` clears) |
+| `C` `M` `N` `P` `U` | Sort processes by CPU, memory, name, ID or user |
+| `K` or `Del` | End the selected process, after asking |
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 

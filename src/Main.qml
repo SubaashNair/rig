@@ -20,8 +20,13 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 shows the summary of the machine, 1 the sensors table, 2 the graphs.
+    // 0 shows the summary of the machine, 1 the sensors table, 2 the graphs,
+    // 3 the processes.
     property int mode: 1
+    // Single-key shortcuts stand aside while the process filter or a dialog
+    // has the keyboard.
+    readonly property bool typing: processTable.typing
+    readonly property bool onProcesses: mode === 3 && !typing
     // How far back the graphs reach, in seconds.
     readonly property var spans: [60, 300, 900, 1800]
     property int spanIndex: 1
@@ -47,6 +52,14 @@ ApplicationWindow {
              : theme.foreground
     }
 
+    // Up and Down scroll, or on the processes move the selection.
+    function move(rows, pixels) {
+        if (win.mode === 3)
+            processTable.moveSelection(rows)
+        else
+            win.scroll(pixels)
+    }
+
     function scroll(by) {
         const view = win.mode === 0 ? summaryView : win.mode === 1 ? sensorList : graphsView
         // A ListView only estimates the height of rows it hasn't made yet, so
@@ -61,23 +74,41 @@ ApplicationWindow {
         view.contentY = Math.max(top, Math.min(bottom, view.contentY + by))
     }
 
-    Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; onActivated: backend.togglePause() }
-    Shortcut { sequence: "R"; onActivated: backend.resetStatistics() }
-    Shortcut { sequence: "1"; onActivated: win.mode = 0 }
-    Shortcut { sequence: "2"; onActivated: win.mode = 1 }
-    Shortcut { sequence: "3"; onActivated: win.mode = 2 }
-    Shortcut { sequence: "Tab"; onActivated: win.mode = (win.mode + 1) % 3 }
-    Shortcut { sequence: "-"; onActivated: win.spanIndex = Math.min(win.spans.length - 1, win.spanIndex + 1) }
-    Shortcut { sequence: "+"; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
-    Shortcut { sequence: "="; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
-    Shortcut { sequence: "Down"; onActivated: win.scroll(48) }
-    Shortcut { sequence: "Up"; onActivated: win.scroll(-48) }
-    Shortcut { sequence: "PgDown"; onActivated: win.scroll(win.height * 0.8) }
-    Shortcut { sequence: "PgUp"; onActivated: win.scroll(-win.height * 0.8) }
-    Shortcut { sequence: "Home"; onActivated: win.scroll(-1e9) }
-    Shortcut { sequence: "End"; onActivated: win.scroll(1e9) }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
+    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.togglePause() }
+    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.resetStatistics() }
+    Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.mode = 0 }
+    Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.mode = 1 }
+    Shortcut { sequence: "3"; enabled: !win.typing; onActivated: win.mode = 2 }
+    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: win.mode = 3 }
+    Shortcut { sequence: "Tab"; enabled: !win.typing; onActivated: win.mode = (win.mode + 1) % 4 }
+    Shortcut { sequence: "-"; enabled: !win.typing; onActivated: win.spanIndex = Math.min(win.spans.length - 1, win.spanIndex + 1) }
+    Shortcut { sequence: "+"; enabled: !win.typing; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
+    Shortcut { sequence: "="; enabled: !win.typing; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
+    Shortcut { sequence: "Down"; enabled: !processTable.endDialogOpen; onActivated: win.move(1, 48) }
+    Shortcut { sequence: "Up"; enabled: !processTable.endDialogOpen; onActivated: win.move(-1, -48) }
+    Shortcut { sequence: "PgDown"; enabled: !processTable.endDialogOpen; onActivated: win.move(15, win.height * 0.8) }
+    Shortcut { sequence: "PgUp"; enabled: !processTable.endDialogOpen; onActivated: win.move(-15, -win.height * 0.8) }
+    Shortcut { sequence: "Home"; enabled: !win.typing; onActivated: win.move(-1e6, -1e9) }
+    Shortcut { sequence: "End"; enabled: !win.typing; onActivated: win.move(1e6, 1e9) }
+
+    // The processes' own keys.
+    Shortcut { sequence: "/"; enabled: win.onProcesses; onActivated: processTable.focusFilter() }
+    Shortcut { sequence: "C"; enabled: win.onProcesses; onActivated: backend.processes.sortBy = "cpu" }
+    Shortcut { sequence: "M"; enabled: win.onProcesses; onActivated: backend.processes.sortBy = "memory" }
+    Shortcut { sequence: "N"; enabled: win.onProcesses; onActivated: backend.processes.sortBy = "name" }
+    Shortcut { sequence: "P"; enabled: win.onProcesses; onActivated: backend.processes.sortBy = "pid" }
+    Shortcut { sequence: "U"; enabled: win.onProcesses; onActivated: backend.processes.sortBy = "user" }
+    Shortcut { sequence: "K"; enabled: win.onProcesses; onActivated: processTable.askToEnd() }
+    Shortcut { sequence: "Del"; enabled: win.onProcesses; onActivated: processTable.askToEnd() }
+
+    // Processes are only read while they're on screen.
+    Binding {
+        target: backend
+        property: "processesShown"
+        value: win.mode === 3
+    }
 
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -121,6 +152,13 @@ ApplicationWindow {
                         width: implicitWidth
                         focusPolicy: Qt.NoFocus
                         onClicked: win.mode = 2
+                    }
+                    TabButton {
+                        objectName: "processesTab"
+                        text: qsTr("Processes")
+                        width: implicitWidth
+                        focusPolicy: Qt.NoFocus
+                        onClicked: win.mode = 3
                     }
                 }
 
@@ -389,7 +427,8 @@ ApplicationWindow {
                     }
                 }
 
-                // The graphs: each temperature over the last few minutes.
+                // The graphs: each temperature, and each drive's and network
+                // card's traffic, over the last few minutes.
                 Item {
                     Flickable {
                         id: graphsView
@@ -430,11 +469,15 @@ ApplicationWindow {
                                 rowSpacing: 16
 
                                 Repeater {
-                                    model: backend.sensors.temperatures
+                                    model: backend.sensors.graphed
                                     delegate: Rectangle {
                                         id: graphCard
                                         objectName: "graphCard"
                                         required property var modelData
+                                        readonly property string unit: modelData.unit
+                                        readonly property bool degrees: unit === "°C"
+                                        // Temperatures to a tenth; rates as the sensors table has them.
+                                        readonly property int decimals: degrees ? 1 : modelData.decimals
                                         Layout.fillWidth: true
                                         implicitHeight: 210
                                         radius: theme.radius
@@ -459,8 +502,10 @@ ApplicationWindow {
                                                 }
                                                 Label {
                                                     text: graph.hasData
-                                                          ? win.format(graph.current, 1, "°C", translator.language) : ""
-                                                    color: win.levelColor(backend.sensors.temperatureLevel(graph.current))
+                                                          ? win.format(graph.current, graphCard.decimals, graphCard.unit, translator.language) : ""
+                                                    color: graphCard.degrees
+                                                           ? win.levelColor(backend.sensors.temperatureLevel(graph.current))
+                                                           : theme.foreground
                                                     font.bold: true
                                                     font.pixelSize: 18
                                                     font.features: { "tnum": 1 }
@@ -470,8 +515,8 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 text: graph.hasData
                                                       ? qsTr("Lowest %1 · Highest %2")
-                                                            .arg(win.format(graph.lowest, 1, "°C", translator.language))
-                                                            .arg(win.format(graph.highest, 1, "°C", translator.language))
+                                                            .arg(win.format(graph.lowest, graphCard.decimals, graphCard.unit, translator.language))
+                                                            .arg(win.format(graph.highest, graphCard.decimals, graphCard.unit, translator.language))
                                                       : qsTr("Collecting readings…")
                                                 horizontalAlignment: Text.AlignLeft
                                                 color: win.muted
@@ -485,7 +530,11 @@ ApplicationWindow {
                                                 source: backend.sensors
                                                 key: graphCard.modelData.key
                                                 span: win.span
-                                                lineColor: graph.hasData && backend.sensors.temperatureLevel(graph.current) > 0
+                                                unit: graphCard.unit
+                                                // Rates in their own color, so they read apart
+                                                // from temperatures at a glance.
+                                                lineColor: !graphCard.degrees ? (theme.colors.cyan || theme.accent)
+                                                           : graph.hasData && backend.sensors.temperatureLevel(graph.current) > 0
                                                            ? win.levelColor(backend.sensors.temperatureLevel(graph.current))
                                                            : theme.accent
                                                 hotColor: theme.colors.red || theme.foreground
@@ -501,8 +550,8 @@ ApplicationWindow {
 
                     Label {
                         anchors.centerIn: parent
-                        visible: backend.sensors.count > 0 && backend.sensors.temperatures.length === 0
-                        text: qsTr("This machine reports no temperatures")
+                        visible: backend.sensors.count > 0 && backend.sensors.graphed.length === 0
+                        text: qsTr("This machine reports nothing to graph")
                         color: win.muted
                     }
                     Label {
@@ -511,6 +560,14 @@ ApplicationWindow {
                         text: qsTr("Reading the sensors…")
                         color: win.muted
                     }
+                }
+
+                // The processes: what's running, and what it uses.
+                ProcessTable {
+                    id: processTable
+                    muted: win.muted
+                    panel: win.panel
+                    rightToLeft: win.rightToLeft
                 }
             }
         }
@@ -541,11 +598,15 @@ ApplicationWindow {
                     { keys: "1", action: qsTr("Show the summary") },
                     { keys: "2", action: qsTr("Show the sensors") },
                     { keys: "3", action: qsTr("Show the graphs") },
+                    { keys: "4", action: qsTr("Show the processes") },
                     { keys: "Tab", action: qsTr("Switch between them") },
                     { keys: "- +", action: qsTr("Show more or less time in the graphs") },
                     { keys: "Space", action: qsTr("Pause or resume the readings") },
                     { keys: "R", action: qsTr("Reset lowest, highest and average") },
-                    { keys: "↑ ↓", action: qsTr("Scroll") },
+                    { keys: "↑ ↓", action: qsTr("Scroll, or move through the processes") },
+                    { keys: "/", action: qsTr("Filter the processes") },
+                    { keys: "C M N P U", action: qsTr("Sort processes by CPU, memory, name, ID or user") },
+                    { keys: "K", action: qsTr("End the selected process") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
                 ]
@@ -554,7 +615,7 @@ ApplicationWindow {
                     spacing: 24
 
                     Label {
-                        Layout.preferredWidth: 64
+                        Layout.preferredWidth: 96
                         text: modelData.keys
                         color: theme.accent
                         font.bold: true

@@ -1,0 +1,369 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+// The running processes: filter them, sort them, and end the selected one.
+// Until a process is picked, the selection is the top row, whatever is
+// there; once picked, it follows that process as the order shifts, and goes
+// back to the top when it exits.
+Item {
+    id: table
+
+    required property color muted
+    required property color panel
+    required property bool rightToLeft
+
+    // While the filter or the dialog has the keyboard, the window's
+    // single-key shortcuts stand aside, or typing a Q would quit.
+    readonly property bool typing: filterField.activeFocus || endDialog.opened
+    readonly property bool endDialogOpen: endDialog.opened
+    readonly property var processes: backend.processes
+    // The process picked with the keys or the mouse, or -1 for the top row.
+    property int selectedPid: -1
+    property string message: ""
+
+    function moveSelection(by) {
+        if (list.count === 0)
+            return
+        const from = list.currentIndex < 0 ? 0 : list.currentIndex
+        select(Math.max(0, Math.min(list.count - 1, from + by)))
+    }
+
+    function select(row) {
+        list.currentIndex = row
+        const picked = processes.get(row)
+        selectedPid = picked.pid !== undefined ? picked.pid : -1
+    }
+
+    function focusFilter() {
+        filterField.forceActiveFocus()
+        filterField.selectAll()
+    }
+
+    function askToEnd() {
+        const target = processes.get(list.currentIndex)
+        if (target.pid === undefined)
+            return
+        endDialog.target = target
+        endDialog.open()
+    }
+
+    // The process was fixed when the dialog opened, by its ID and when it
+    // started, so a reshuffled list can't change which one is ended.
+    function end(force) {
+        const target = endDialog.target
+        endDialog.close()
+        table.message = backend.endProcess(target.pid, target.started, target.name, force)
+        messageTimer.restart()
+    }
+
+    // Callers pass translator.language, so their bindings re-render the
+    // numbers in the new language's format when it changes.
+    function percent(value, language) {
+        return value.toLocaleString(Qt.locale(), 'f', 1) + " %"
+    }
+
+    function size(bytes, language) {
+        const mib = bytes / 1048576
+        return mib >= 1024 ? (mib / 1024).toLocaleString(Qt.locale(), 'f', 2) + " GiB"
+                           : mib.toLocaleString(Qt.locale(), 'f', 1) + " MiB"
+    }
+
+    Timer {
+        id: messageTimer
+        interval: 6000
+        onTriggered: table.message = ""
+    }
+
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: endDialog.opened
+        onActivated: table.end(false)
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 20
+        anchors.rightMargin: 20
+        anchors.topMargin: 12
+        anchors.bottomMargin: 12
+        spacing: 8
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 16
+
+            TextField {
+                id: filterField
+                objectName: "filterField"
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                placeholderText: qsTr("Filter by name, command, user or ID")
+                Material.roundedScale: theme.radius
+                onTextChanged: table.processes.filter = text
+                Keys.onEscapePressed: {
+                    if (text !== "")
+                        text = ""
+                    else
+                        table.forceActiveFocus()
+                }
+                Keys.onReturnPressed: table.forceActiveFocus()
+                Keys.onEnterPressed: table.forceActiveFocus()
+            }
+            Item { Layout.fillWidth: true }
+            Label {
+                objectName: "processCount"
+                text: table.processes.filter.trim() !== ""
+                      ? qsTr("%1 of %2 shown").arg(table.processes.count).arg(table.processes.total)
+                      : qsTr("%Ln processes", "", table.processes.total)
+                color: table.muted
+            }
+        }
+
+        // The column titles sort by their column; the arrow marks the one in use.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            spacing: 8
+
+            Repeater {
+                model: [
+                    { key: "name", title: qsTr("Name"), width: -1, descending: false },
+                    { key: "user", title: qsTr("User"), width: 120, descending: false },
+                    { key: "pid", title: qsTr("ID"), width: 80, descending: false },
+                    { key: "cpu", title: qsTr("CPU"), width: 80, descending: true },
+                    { key: "memory", title: qsTr("Memory"), width: 100, descending: true }
+                ]
+                delegate: Label {
+                    required property var modelData
+                    readonly property bool sorted: table.processes.sortBy === modelData.key
+                    Layout.fillWidth: modelData.width < 0
+                    Layout.preferredWidth: modelData.width < 0 ? 100 : modelData.width
+                    horizontalAlignment: modelData.width < 0 || modelData.key === "user" ? Text.AlignLeft : Text.AlignRight
+                    text: modelData.title + (sorted ? (modelData.descending ? " ▾" : " ▴") : "")
+                    color: sorted ? theme.accent : table.muted
+                    font.bold: true
+                    elide: Text.ElideRight
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: table.processes.sortBy = parent.modelData.key
+                    }
+                }
+            }
+        }
+
+        ListView {
+            id: list
+            objectName: "processList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: table.processes
+            highlightMoveDuration: 0
+            keyNavigationEnabled: false
+            ScrollBar.vertical: ScrollBar {}
+
+            // A new order resets the list; put the selection back on the same
+            // process, wherever it went, or keep the place when nothing is
+            // selected.
+            property real keptY: 0
+            Connections {
+                target: table.processes
+                function onModelAboutToBeReset() {
+                    list.keptY = list.contentY
+                }
+                function onModelReset() {
+                    const row = table.processes.rowOf(table.selectedPid)
+                    if (row >= 0) {
+                        list.currentIndex = row
+                        return
+                    }
+                    // Nothing picked, or the picked process exited: the top
+                    // row, at the place in the list the reader was at. The
+                    // model's count, as the list's lags behind a reset.
+                    table.selectedPid = -1
+                    list.currentIndex = table.processes.count > 0 ? 0 : -1
+                    list.contentY = Math.min(list.keptY, Math.max(0, list.contentHeight - list.height))
+                }
+            }
+
+            delegate: Rectangle {
+                id: processRow
+                required property int index
+                required property int pid
+                required property string name
+                required property string user
+                required property string command
+                required property real cpu
+                required property real memory
+                width: ListView.view.width
+                height: 30
+                radius: Math.min(4, theme.radius)
+                color: ListView.isCurrentItem ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.22)
+                       : index % 2 === 0 ? table.panel : "transparent"
+
+                // The selected row's bar, at the start of the row.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 3
+                    visible: processRow.ListView.isCurrentItem
+                    color: theme.accent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: table.select(processRow.index)
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 8
+
+                    // The name, then the command that started it, faded.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 100
+                        spacing: 10
+                        Label {
+                            Layout.maximumWidth: parent.width * 0.6
+                            text: processRow.name
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            text: processRow.command !== processRow.name ? processRow.command : ""
+                            color: table.muted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Label {
+                        Layout.preferredWidth: 120
+                        horizontalAlignment: Text.AlignLeft
+                        text: processRow.user
+                        color: table.muted
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        Layout.preferredWidth: 80
+                        horizontalAlignment: Text.AlignRight
+                        text: processRow.pid
+                        color: table.muted
+                        font.features: { "tnum": 1 }
+                    }
+                    Label {
+                        Layout.preferredWidth: 80
+                        horizontalAlignment: Text.AlignRight
+                        text: table.percent(processRow.cpu, translator.language)
+                        font.bold: processRow.cpu >= 1
+                        font.features: { "tnum": 1 }
+                    }
+                    Label {
+                        Layout.preferredWidth: 100
+                        horizontalAlignment: Text.AlignRight
+                        text: table.size(processRow.memory, translator.language)
+                        font.features: { "tnum": 1 }
+                    }
+                }
+            }
+
+            Label {
+                anchors.centerIn: parent
+                visible: list.count === 0
+                text: table.processes.total === 0 ? qsTr("Reading the processes…")
+                      : qsTr("Nothing matches “%1”").arg(table.processes.filter.trim())
+                color: table.muted
+            }
+        }
+
+        Label {
+            objectName: "processMessage"
+            Layout.fillWidth: true
+            visible: table.message !== ""
+            text: table.message
+            horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.Wrap
+            color: theme.accent
+        }
+    }
+
+    Dialog {
+        id: endDialog
+        objectName: "endDialog"
+        property var target: ({})
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("End %1?").arg(target.name || "")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection || table.muted
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: table.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            // A width to wrap in: a Label's own is its text on one line,
+            // which would stretch the dialog across the window.
+            Label {
+                Layout.preferredWidth: 440
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.Wrap
+                text: qsTr("Ending asks it to quit, so it can save its work first. Force quit stops it at once, and anything unsaved in it is lost.")
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft
+                text: qsTr("Process ID %1").arg(endDialog.target.pid || "")
+                color: table.muted
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: qsTr("Cancel")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    onClicked: endDialog.close()
+                }
+                Button {
+                    objectName: "forceButton"
+                    text: qsTr("Force quit")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    Material.foreground: theme.colors.red || theme.foreground
+                    onClicked: table.end(true)
+                }
+                Button {
+                    id: endButton
+                    objectName: "endButton"
+                    text: qsTr("End")
+                    highlighted: true
+                    Material.roundedScale: theme.radius
+                    onClicked: table.end(false)
+                    contentItem: Label {
+                        text: endButton.text
+                        font: endButton.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+}

@@ -12,6 +12,7 @@
 
 #include "backend.h"
 #include "cli.h"
+#include "historygraph.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -44,6 +45,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
 
+    registerQmlTypes();
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&translator, &Translator::changed, &backend, &Backend::languageChanged);

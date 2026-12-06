@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Rig
 
 ApplicationWindow {
     id: win
@@ -19,8 +20,12 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 shows the summary of the machine, 1 the sensors table.
+    // 0 shows the summary of the machine, 1 the sensors table, 2 the graphs.
     property int mode: 1
+    // How far back the graphs reach, in seconds.
+    readonly property var spans: [60, 300, 900, 1800]
+    property int spanIndex: 1
+    readonly property int span: spans[spanIndex]
     readonly property color panel: theme.colors.lighter_background
         || Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
     readonly property color muted: theme.colors.dark_foreground || theme.colors.muted || theme.foreground
@@ -43,7 +48,7 @@ ApplicationWindow {
     }
 
     function scroll(by) {
-        const view = win.mode === 0 ? summaryView : sensorList
+        const view = win.mode === 0 ? summaryView : win.mode === 1 ? sensorList : graphsView
         // A ListView only estimates the height of rows it hasn't made yet, so
         // the ends are found by the view itself.
         if (view === sensorList && Math.abs(by) >= 1e9) {
@@ -62,7 +67,11 @@ ApplicationWindow {
     Shortcut { sequence: "R"; onActivated: backend.resetStatistics() }
     Shortcut { sequence: "1"; onActivated: win.mode = 0 }
     Shortcut { sequence: "2"; onActivated: win.mode = 1 }
-    Shortcut { sequence: "Tab"; onActivated: win.mode = 1 - win.mode }
+    Shortcut { sequence: "3"; onActivated: win.mode = 2 }
+    Shortcut { sequence: "Tab"; onActivated: win.mode = (win.mode + 1) % 3 }
+    Shortcut { sequence: "-"; onActivated: win.spanIndex = Math.min(win.spans.length - 1, win.spanIndex + 1) }
+    Shortcut { sequence: "+"; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
+    Shortcut { sequence: "="; onActivated: win.spanIndex = Math.max(0, win.spanIndex - 1) }
     Shortcut { sequence: "Down"; onActivated: win.scroll(48) }
     Shortcut { sequence: "Up"; onActivated: win.scroll(-48) }
     Shortcut { sequence: "PgDown"; onActivated: win.scroll(win.height * 0.8) }
@@ -105,6 +114,13 @@ ApplicationWindow {
                         width: implicitWidth
                         focusPolicy: Qt.NoFocus
                         onClicked: win.mode = 1
+                    }
+                    TabButton {
+                        objectName: "graphsTab"
+                        text: qsTr("Graphs")
+                        width: implicitWidth
+                        focusPolicy: Qt.NoFocus
+                        onClicked: win.mode = 2
                     }
                 }
 
@@ -372,6 +388,130 @@ ApplicationWindow {
                         color: win.muted
                     }
                 }
+
+                // The graphs: each temperature over the last few minutes.
+                Item {
+                    Flickable {
+                        id: graphsView
+                        objectName: "graphsView"
+                        anchors.fill: parent
+                        contentHeight: graphsContent.implicitHeight + 40
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+
+                        ColumnLayout {
+                            id: graphsContent
+                            x: 20
+                            y: 16
+                            width: graphsView.width - 40
+                            spacing: 12
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Label {
+                                    objectName: "spanLabel"
+                                    text: qsTr("Last %Ln minutes", "", win.span / 60)
+                                    font.bold: true
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("- and + show more or less")
+                                    color: win.muted
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: Math.max(1, Math.floor(width / 420))
+                                columnSpacing: 16
+                                rowSpacing: 16
+
+                                Repeater {
+                                    model: backend.sensors.temperatures
+                                    delegate: Rectangle {
+                                        id: graphCard
+                                        objectName: "graphCard"
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        implicitHeight: 210
+                                        radius: theme.radius
+                                        color: win.panel
+
+                                        ColumnLayout {
+                                            anchors.fill: parent
+                                            anchors.margins: 14
+                                            spacing: 2
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: graphCard.modelData.section + " · " + graphCard.modelData.label
+                                                    // Explicit, so mirroring takes it to the right
+                                                    // even while the text itself is English.
+                                                    horizontalAlignment: Text.AlignLeft
+                                                    elide: Text.ElideRight
+                                                    font.bold: true
+                                                }
+                                                Label {
+                                                    text: graph.hasData
+                                                          ? win.format(graph.current, 1, "°C", translator.language) : ""
+                                                    color: win.levelColor(backend.sensors.temperatureLevel(graph.current))
+                                                    font.bold: true
+                                                    font.pixelSize: 18
+                                                    font.features: { "tnum": 1 }
+                                                }
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: graph.hasData
+                                                      ? qsTr("Lowest %1 · Highest %2")
+                                                            .arg(win.format(graph.lowest, 1, "°C", translator.language))
+                                                            .arg(win.format(graph.highest, 1, "°C", translator.language))
+                                                      : qsTr("Collecting readings…")
+                                                horizontalAlignment: Text.AlignLeft
+                                                color: win.muted
+                                                elide: Text.ElideRight
+                                            }
+                                            HistoryGraph {
+                                                id: graph
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.topMargin: 8
+                                                source: backend.sensors
+                                                key: graphCard.modelData.key
+                                                span: win.span
+                                                lineColor: graph.hasData && backend.sensors.temperatureLevel(graph.current) > 0
+                                                           ? win.levelColor(backend.sensors.temperatureLevel(graph.current))
+                                                           : theme.accent
+                                                hotColor: theme.colors.red || theme.foreground
+                                                gridColor: theme.colors.selection || win.muted
+                                                textColor: win.muted
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: backend.sensors.count > 0 && backend.sensors.temperatures.length === 0
+                        text: qsTr("This machine reports no temperatures")
+                        color: win.muted
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: backend.sensors.count === 0
+                        text: qsTr("Reading the sensors…")
+                        color: win.muted
+                    }
+                }
             }
         }
     }
@@ -400,7 +540,9 @@ ApplicationWindow {
                 model: [
                     { keys: "1", action: qsTr("Show the summary") },
                     { keys: "2", action: qsTr("Show the sensors") },
+                    { keys: "3", action: qsTr("Show the graphs") },
                     { keys: "Tab", action: qsTr("Switch between them") },
+                    { keys: "- +", action: qsTr("Show more or less time in the graphs") },
                     { keys: "Space", action: qsTr("Pause or resume the readings") },
                     { keys: "R", action: qsTr("Reset lowest, highest and average") },
                     { keys: "↑ ↓", action: qsTr("Scroll") },

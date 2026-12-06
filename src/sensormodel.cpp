@@ -35,7 +35,7 @@ QVariant SensorModel::data(const QModelIndex &index, int role) const {
     return {};
 }
 
-void SensorModel::take(Row &row, const QVariantMap &reading) {
+void SensorModel::take(Row &row, const QVariantMap &reading, qint64 msecs) {
     row.section = reading.value("section").toString();
     row.label = reading.value("label").toString();
     row.unit = reading.value("unit").toString();
@@ -59,18 +59,49 @@ void SensorModel::take(Row &row, const QVariantMap &reading) {
     row.maximum = qMax(row.maximum, v);
     row.sum += v;
     ++row.samples;
+    row.history << QPointF(double(msecs), v);
+    while (!row.history.isEmpty() && row.history.first().x() < double(msecs - keep))
+        row.history.removeFirst();
 }
 
-void SensorModel::update(const QVariantList &sample) {
+const QList<QPointF> *SensorModel::history(const QString &key) const {
+    const auto it = m_index.constFind(key);
+    if (it == m_index.constEnd() || !m_rows[*it].hasValue)
+        return nullptr;
+    return &m_rows[*it].history;
+}
+
+void SensorModel::indexRows() {
+    m_index.clear();
+    QVariantList temperatures;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        m_index.insert(m_rows[i].key, i);
+        if (m_rows[i].unit == "°C")
+            temperatures << QVariantMap{{"key", m_rows[i].key}, {"section", m_rows[i].section},
+                                        {"label", m_rows[i].label}};
+    }
+    if (temperatures != m_temperatures) {
+        m_temperatures = temperatures;
+        emit temperaturesChanged();
+    }
+}
+
+void SensorModel::update(const QVariantList &sample) { update(sample, m_clock.elapsed()); }
+
+void SensorModel::update(const QVariantList &sample, qint64 msecs) {
+    m_latest = msecs;
     bool sameRows = sample.size() == m_rows.size();
     for (int i = 0; sameRows && i < sample.size(); ++i)
         sameRows = sample[i].toMap().value("key").toString() == m_rows[i].key;
 
     if (sameRows) {
         for (int i = 0; i < sample.size(); ++i)
-            take(m_rows[i], sample[i].toMap());
+            take(m_rows[i], sample[i].toMap(), msecs);
         if (!m_rows.isEmpty())
             emit dataChanged(index(0), index(int(m_rows.size()) - 1));
+        // Labels follow the language, and the graphs show them.
+        indexRows();
+        emit sampled();
         return;
     }
 
@@ -86,12 +117,14 @@ void SensorModel::update(const QVariantList &sample) {
         const QVariantMap reading = v.toMap();
         Row r = old.value(reading.value("key").toString());
         r.key = reading.value("key").toString();
-        take(r, reading);
+        take(r, reading, msecs);
         m_rows << r;
     }
     endResetModel();
+    indexRows();
     if (before != m_rows.size())
         emit countChanged();
+    emit sampled();
 }
 
 void SensorModel::resetStatistics() {

@@ -16,6 +16,7 @@
 #include "backend.h"
 #include "cli.h"
 #include "hardware.h"
+#include "historygraph.h"
 #include "sensormodel.h"
 #include "theme.h"
 #include "translator.h"
@@ -256,7 +257,10 @@ class RigTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        registerQmlTypes();
+    }
 
     void hardwareReadsTheSensors() {
         QTemporaryDir dir;
@@ -369,6 +373,64 @@ private slots:
         QCOMPARE(model.data(model.index(0), SensorModel::MaximumRole).toDouble(), 65.0);
         model.update(temp(55));
         QCOMPARE(model.data(model.index(0), SensorModel::AverageRole).toDouble(), 60.0);
+    }
+
+    void sensorModelKeepsHalfAnHourOfHistory() {
+        SensorModel model;
+        auto sample = [](double t) {
+            return QVariantList{
+                QVariantMap{{"key", "t"}, {"section", "S"}, {"label", "T"}, {"value", t}, {"unit", "°C"}, {"decimals", 1}},
+                QVariantMap{{"key", "u"}, {"section", "S"}, {"label", "U"}, {"value", 5}, {"unit", "%"}, {"decimals", 1}},
+                QVariantMap{{"key", "g"}, {"section", "G"}, {"label", "State"}, {"text", "Asleep"}}};
+        };
+        QSignalSpy sampled(&model, &SensorModel::sampled);
+        model.update(sample(40), 0);
+        model.update(sample(41), 1000);
+        QCOMPARE(sampled.count(), 2);
+        QCOMPARE(model.history("t")->size(), 2);
+        QCOMPARE(model.history("t")->last(), QPointF(1000, 41));
+        QVERIFY(!model.history("g"));
+        QVERIFY(!model.history("nothing"));
+
+        // Only temperatures are graphed.
+        QCOMPARE(model.temperatures().size(), 1);
+        QCOMPARE(model.temperatures().first().toMap().value("key").toString(), QString("t"));
+
+        model.update(sample(50), SensorModel::keep + 500);
+        QCOMPARE(model.history("t")->size(), 2);
+        QCOMPARE(model.history("t")->first().x(), 1000.0);
+        QCOMPARE(model.latest(), SensorModel::keep + 500);
+    }
+
+    void graphShowsTheSpanInView() {
+        SensorModel model;
+        auto temp = [](double v) {
+            return QVariantList{QVariantMap{{"key", "t"}, {"section", "S"}, {"label", "T"}, {"value", v},
+                                            {"unit", "°C"}, {"decimals", 1}}};
+        };
+        model.update(temp(90), 0);
+        for (int i = 1; i <= 120; ++i)
+            model.update(temp(50 + i % 10), 60000 + i * 1000);
+
+        HistoryGraph graph;
+        graph.setSource(&model);
+        graph.setKey("t");
+        graph.setSpan(60);
+        QVERIFY(graph.hasData());
+        QCOMPARE(graph.current(), 50.0);
+        QCOMPARE(graph.lowest(), 50.0);
+        QCOMPARE(graph.highest(), 59.0);
+
+        // Five minutes reaches back to the 90 before the gap.
+        graph.setSpan(300);
+        QCOMPARE(graph.highest(), 90.0);
+
+        // A new sample moves the graph along by itself.
+        model.update(temp(70), 182000);
+        QCOMPARE(graph.current(), 70.0);
+
+        graph.setKey("missing");
+        QVERIFY(!graph.hasData());
     }
 
     void hotTemperaturesStandOut() {
@@ -625,6 +687,22 @@ private slots:
         QCOMPARE(backend.interval(), 5000);
         QCOMPARE(status->property("text").toString(), QString("In the background, every 5 seconds"));
         backend.setActive(true);
+
+        // The graphs: one per temperature, over the last five minutes.
+        QTest::keyClick(window, '3');
+        QCOMPARE(window->property("mode").toInt(), 2);
+        QTRY_COMPARE(backend.sensors()->temperatures().size(), 3);
+        auto *span = item(window->contentItem(), "spanLabel");
+        QVERIFY(span);
+        QCOMPARE(span->property("text").toString(), QString("Last 5 minutes"));
+        QTest::keyClick(window, '-');
+        QCOMPARE(span->property("text").toString(), QString("Last 15 minutes"));
+        QTest::keyClick(window, '+');
+        QTest::keyClick(window, '+');
+        QCOMPARE(span->property("text").toString(), QString("Last 1 minute"));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->property("mode").toInt(), 0);
+        QTest::keyClick(window, '2');
 
         QTest::keyClick(window, 'R');
         QTest::keyClick(window, Qt::Key_End);

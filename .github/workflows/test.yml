@@ -25,10 +25,22 @@ jobs:
 
       - name: Install the package's dependencies
         # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
+        # Until the recipe lands there, a stopgap list stands in for it; only a
+        # missing recipe (404) uses it, so a failed download still fails. Delete
+        # the fallback once pkgbuilds/rig/PKGBUILD exists.
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+          url="https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD"
+          status=$(curl -sSL -w '%{http_code}' -o "$RUNNER_TEMP/PKGBUILD" "$url")
+          if [ "$status" = 200 ]; then
+            source "$RUNNER_TEMP/PKGBUILD"
+            deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+          elif [ "$status" = 404 ]; then
+            echo "::warning::No package recipe in omarchy-pkgs yet; installing the stopgap dependency list from this workflow."
+            deps=(qt6-base qt6-declarative qt6-svg qt6-wayland ttf-dejavu)
+          else
+            echo "::error::Fetching the package recipe failed with HTTP $status."
+            exit 1
+          fi
           pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
 
       - name: Set up a user and a locale like a desktop's

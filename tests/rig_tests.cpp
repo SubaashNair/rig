@@ -1,0 +1,645 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "backend.h"
+#include "cli.h"
+#include "hardware.h"
+#include "sensormodel.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+bool write(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int lines(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+}
+
+// The window's item with this objectName. What a Repeater, ListView or Loader
+// makes isn't a QObject child of the window, so findChild never finds it; walk
+// the items instead. Popups aren't items: find those with findChild.
+QQuickItem *item(QQuickItem *from, const QString &name) {
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (auto *found = item(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+// A hyprctl that answers with response.json beside it and counts its calls.
+QString fakeHyprctl(const QString &directory) {
+    const QString command = directory + "/hyprctl";
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
+                       + "/response.json'\n");
+    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return command;
+}
+
+QJsonObject readCatalog(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
+QStringList placeholders(const QString &text) {
+    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    QStringList found;
+    for (auto it = placeholder.globalMatch(text); it.hasNext();)
+        found << it.next().captured();
+    found.sort();
+    return found;
+}
+
+// Every text the sources hand to qsTr() or tr(), and whether a call passes it
+// a count. It walks the code a token at a time, so a string never hides a
+// comment or the other way round, C++'s adjacent literals join, and QML's
+// single quotes count. A text that isn't a literal can't be in a catalog.
+QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
+    QMap<QString, bool> found;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString code = QString::fromUtf8(file.readAll());
+        qsizetype i = 0;
+        auto literal = [&](QString *text) {
+            const QChar quote = code[i++];
+            for (; i < code.size() && code[i] != quote; ++i) {
+                if (code[i] == '\\' && i + 1 < code.size()) {
+                    const QChar escaped = code[++i];
+                    const int digits = escaped == 'u' ? 4 : escaped == 'x' ? 2 : 0;
+                    bool hex = false;
+                    const ushort unit = code.mid(i + 1, digits).toUShort(&hex, 16);
+                    if (digits && hex) {
+                        *text += QChar(unit);
+                        i += digits;
+                    } else {
+                        *text += escaped == 'n' ? QChar('\n') : escaped == 't' ? QChar('\t') : escaped;
+                    }
+                } else {
+                    *text += code[i];
+                }
+            }
+            ++i;
+        };
+        auto skipSpace = [&] {
+            while (i < code.size() && code[i].isSpace())
+                ++i;
+        };
+        while (i < code.size()) {
+            const QChar c = code[i];
+            if (code.mid(i, 2) == "//") {
+                i = code.indexOf('\n', i);
+                if (i < 0)
+                    break;
+            } else if (code.mid(i, 2) == "/*") {
+                i = code.indexOf("*/", i + 2);
+                if (i < 0)
+                    break;
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                QString skipped;
+                literal(&skipped);
+            } else if (c.isLetter() || c == '_') {
+                const qsizetype start = i;
+                while (i < code.size() && (code[i].isLetterOrNumber() || code[i] == '_'))
+                    ++i;
+                const QString word = code.mid(start, i - start);
+                skipSpace();
+                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
+                    continue;
+                ++i;
+                skipSpace();
+                if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
+                    *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
+                    continue;
+                }
+                QString text;
+                do {
+                    literal(&text);
+                    skipSpace();
+                } while (i < code.size() && code[i] == '"');
+                // The arguments after the text, to the call's closing parenthesis.
+                int depth = 0, commas = 0;
+                while (i < code.size()) {
+                    const QChar d = code[i];
+                    if (d == '"' || d == '\'') {
+                        QString skipped;
+                        literal(&skipped);
+                        continue;
+                    }
+                    if (d == '(' || d == '[' || d == '{')
+                        ++depth;
+                    else if ((d == ')' || d == ']' || d == '}') && depth-- == 0)
+                        break;
+                    else if (d == ',' && depth == 0)
+                        ++commas;
+                    ++i;
+                }
+                found[text] = found.value(text) || commas >= 2;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return found;
+}
+
+bool link(const QString &target, const QString &path) { return QFile::link(target, path); }
+
+QString procStat(qint64 busy, qint64 idle) {
+    // Two threads, each half of the total.
+    return QString("cpu  %1 0 0 %2 0 0 0 0 0 0\ncpu0 %3 0 0 %4 0 0 0 0 0 0\ncpu1 %3 0 0 %4 0 0 0 0 0 0\n")
+        .arg(busy).arg(idle).arg(busy / 2).arg(idle / 2);
+}
+
+// A small machine in a temp directory: a CPU with a coretemp chip, an NVMe
+// drive, 16 GiB of memory, and an NVIDIA GPU that is asleep.
+HardwareRoots fakeMachine(const QString &root) {
+    QDir dir(root);
+    const QString sys = root + "/sys", proc = root + "/proc";
+    for (const char *path : {"sys/class/hwmon", "sys/class/drm", "sys/devices/hwmon0", "sys/devices/hwmon1",
+                             "sys/devices/nvme0", "sys/devices/pci/0000:01:00.0/power", "sys/bus/nvidia",
+                             "sys/devices/system/cpu/cpu0/cpufreq", "sys/devices/system/cpu/cpu1/cpufreq",
+                             "sys/class/dmi/id", "proc"})
+        dir.mkpath(path);
+    write(sys + "/devices/hwmon0/name", "coretemp\n");
+    write(sys + "/devices/hwmon0/temp1_input", "45000\n");
+    write(sys + "/devices/hwmon0/temp1_label", "Package id 0\n");
+    write(sys + "/devices/hwmon0/temp2_input", "93000\n");
+    write(sys + "/devices/hwmon0/temp2_label", "Core 0\n");
+    link(sys + "/devices/hwmon0", sys + "/class/hwmon/hwmon0");
+    write(sys + "/devices/hwmon1/name", "nvme\n");
+    write(sys + "/devices/hwmon1/temp1_input", "38850\n");
+    write(sys + "/devices/hwmon1/temp1_label", "Composite\n");
+    write(sys + "/devices/nvme0/model", "Fake SSD 1TB   \n");
+    link(sys + "/devices/nvme0", sys + "/devices/hwmon1/device");
+    link(sys + "/devices/hwmon1", sys + "/class/hwmon/hwmon1");
+
+    const QString gpu = sys + "/devices/pci/0000:01:00.0";
+    write(gpu + "/vendor", "0x10de\n");
+    write(gpu + "/device", "0x1c8c\n");
+    write(gpu + "/power/runtime_status", "suspended\n");
+    link(sys + "/bus/nvidia", gpu + "/driver");
+    dir.mkpath("sys/devices/pci/0000:01:00.0/drm/card1");
+    link(gpu + "/drm/card1", sys + "/class/drm/card1");
+    link(gpu, gpu + "/drm/card1/device");
+
+    write(sys + "/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "2800000\n");
+    write(sys + "/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq", "3200000\n");
+    write(sys + "/class/dmi/id/sys_vendor", "Example Computers\n");
+    write(sys + "/class/dmi/id/product_name", "Model 7\n");
+    write(sys + "/class/dmi/id/product_version", "To be filled by O.E.M.\n");
+
+    write(proc + "/cpuinfo", "processor\t: 0\nmodel name\t: Example CPU 9000\nphysical id\t: 0\ncore id\t\t: 0\n\n"
+                             "processor\t: 1\nmodel name\t: Example CPU 9000\nphysical id\t: 0\ncore id\t\t: 0\n");
+    write(proc + "/meminfo", "MemTotal:       16777216 kB\nMemFree:         1000000 kB\n"
+                             "MemAvailable:    4194304 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n");
+    write(proc + "/stat", procStat(1000, 9000).toUtf8());
+    write(root + "/pci.ids", "# comment\n10de  NVIDIA Corporation\n\t1c8b  GP107M\n"
+                             "\t1c8c  GP107M [GeForce GTX 1050 Ti Mobile]\n\t\t1234 5678  Subsystem\n"
+                             "10df  Emulex Corporation\n");
+    write(root + "/os-release", "NAME=Example\nPRETTY_NAME=\"Example Linux\"\n");
+
+    HardwareRoots roots;
+    roots.sys = sys;
+    roots.proc = proc;
+    roots.osRelease = root + "/os-release";
+    roots.pciIds = root + "/pci.ids";
+    roots.nvidiaSmi = root + "/no-nvidia-smi";
+    return roots;
+}
+
+QVariantMap reading(const QVariantList &sample, const QString &key) {
+    for (const QVariant &r : sample)
+        if (r.toMap().value("key").toString() == key)
+            return r.toMap();
+    return {};
+}
+
+QVariantMap card(const QVariantList &summary, const QString &title) {
+    for (const QVariant &c : summary)
+        if (c.toMap().value("title").toString() == title)
+            return c.toMap();
+    return {};
+}
+
+QString cardValue(const QVariantMap &card, const QString &label) {
+    for (const QVariant &r : card.value("rows").toList())
+        if (r.toMap().value("label").toString() == label)
+            return r.toMap().value("value").toString();
+    return {};
+}
+
+} // namespace
+
+class RigTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void hardwareReadsTheSensors() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        Hardware hardware(roots);
+        // 1000 more busy and 3000 more idle jiffies since the first reading.
+        QVERIFY(write(roots.proc + "/stat", procStat(2000, 12000).toUtf8()));
+        const QVariantList sample = hardware.sample();
+
+        QCOMPARE(reading(sample, "cpu/usage").value("value").toDouble(), 25.0);
+        QCOMPARE(reading(sample, "cpu/usage1").value("label").toString(), QString("Thread 1 usage"));
+        QCOMPARE(reading(sample, "cpu/clock").value("value").toDouble(), 3000.0);
+        QCOMPARE(reading(sample, "cpu/clock1").value("unit").toString(), QString("MHz"));
+
+        // The CPU's own chip joins the processor's section.
+        const QVariantMap package = reading(sample, "hwmon:hwmon0/temp1");
+        QCOMPARE(package.value("section").toString(), QString("Processor"));
+        QCOMPARE(package.value("label").toString(), QString("Package id 0"));
+        QCOMPARE(package.value("value").toDouble(), 45.0);
+
+        // A drive is named by its model.
+        const QVariantMap drive = reading(sample, "hwmon:hwmon1/temp1");
+        QCOMPARE(drive.value("section").toString(), QString("Fake SSD 1TB"));
+        QCOMPARE(drive.value("value").toDouble(), 38.85);
+
+        QCOMPARE(reading(sample, "mem/load").value("value").toDouble(), 75.0);
+        QCOMPARE(reading(sample, "mem/used").value("value").toDouble(), 12.0);
+        QVERIFY(reading(sample, "mem/swap").isEmpty());
+
+        // A sleeping GPU isn't woken to be read, so nvidia-smi isn't needed.
+        const QVariantMap gpu = reading(sample, "gpu:0000:01:00.0/state");
+        QCOMPARE(gpu.value("section").toString(), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
+        QCOMPARE(gpu.value("text").toString(), QString("Asleep"));
+
+        // Sections stay together: the processor's rows all come first.
+        QStringList sections;
+        for (const QVariant &r : sample)
+            if (sections.isEmpty() || sections.last() != r.toMap().value("section").toString())
+                sections << r.toMap().value("section").toString();
+        QCOMPARE(sections.removeDuplicates(), 0);
+        QCOMPARE(sections.first(), QString("Processor"));
+    }
+
+    void hardwareSaysWhenAnAwakeNvidiaCantBeRead() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        QVERIFY(write(roots.sys + "/devices/pci/0000:01:00.0/power/runtime_status", "active\n"));
+        Hardware hardware(roots);
+        QCOMPARE(reading(hardware.sample(), "gpu:0000:01:00.0/state").value("text").toString(),
+                 QString("Install nvidia-utils to read this GPU"));
+    }
+
+    void hardwareReadsAnAwakeNvidia() {
+        QTemporaryDir dir;
+        HardwareRoots roots = fakeMachine(dir.path());
+        QVERIFY(write(roots.sys + "/devices/pci/0000:01:00.0/power/runtime_status", "active\n"));
+        roots.nvidiaSmi = dir.filePath("nvidia-smi");
+        QVERIFY(write(roots.nvidiaSmi, "#!/bin/sh\necho '00000000:01:00.0, 61, 37, 1392, 3504, 812, [N/A], [N/A]'\n"));
+        QFile::setPermissions(roots.nvidiaSmi, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Hardware hardware(roots);
+        const QVariantList sample = hardware.sample();
+        QCOMPARE(reading(sample, "gpu:0000:01:00.0/temp").value("value").toDouble(), 61.0);
+        QCOMPARE(reading(sample, "gpu:0000:01:00.0/load").value("value").toDouble(), 37.0);
+        QCOMPARE(reading(sample, "gpu:0000:01:00.0/vram").value("value").toDouble(), 812.0);
+        // What the driver can't say is left out, not shown as zero.
+        QVERIFY(reading(sample, "gpu:0000:01:00.0/power").isEmpty());
+        QVERIFY(reading(sample, "gpu:0000:01:00.0/state").isEmpty());
+    }
+
+    void hardwareSummarizesTheMachine() {
+        QTemporaryDir dir;
+        Hardware hardware(fakeMachine(dir.path()));
+        const QVariantList summary = hardware.summary();
+        const QVariantMap cpu = card(summary, "Processor");
+        QCOMPARE(cardValue(cpu, "Model"), QString("Example CPU 9000"));
+        QCOMPARE(cardValue(cpu, "Cores"), QString("1"));
+        QCOMPARE(cardValue(cpu, "Threads"), QString("2"));
+        QCOMPARE(cardValue(card(summary, "System"), "Product"), QString("Model 7"));
+        QCOMPARE(cardValue(card(summary, "Memory"), "Swap"), QString("None"));
+        QCOMPARE(cardValue(card(summary, "Graphics"), "Model"), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
+        QCOMPARE(cardValue(card(summary, "Graphics"), "Power state"), QString("Asleep"));
+        QCOMPARE(cardValue(card(summary, "Operating system"), "Distribution"), QString("Example Linux"));
+    }
+
+    void sensorModelKeepsLowestHighestAndAverage() {
+        SensorModel model;
+        auto temp = [](double v) {
+            return QVariantList{QVariantMap{{"key", "t"}, {"section", "S"}, {"label", "T"}, {"value", v},
+                                            {"unit", "°C"}, {"decimals", 1}}};
+        };
+        model.update(temp(50));
+        model.update(temp(70));
+        model.update(temp(60));
+        const QModelIndex row = model.index(0);
+        QCOMPARE(model.data(row, SensorModel::CurrentRole).toDouble(), 60.0);
+        QCOMPARE(model.data(row, SensorModel::MinimumRole).toDouble(), 50.0);
+        QCOMPARE(model.data(row, SensorModel::MaximumRole).toDouble(), 70.0);
+        QCOMPARE(model.data(row, SensorModel::AverageRole).toDouble(), 60.0);
+
+        // A sensor appearing rebuilds the rows but keeps what the others saw.
+        QVariantList more = temp(65);
+        more << QVariantMap{{"key", "g"}, {"section", "GPU"}, {"label", "State"}, {"text", "Asleep"}};
+        model.update(more);
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.data(model.index(0), SensorModel::MaximumRole).toDouble(), 70.0);
+        QCOMPARE(model.data(model.index(1), SensorModel::HasValueRole).toBool(), false);
+
+        model.resetStatistics();
+        QCOMPARE(model.data(model.index(0), SensorModel::MinimumRole).toDouble(), 65.0);
+        QCOMPARE(model.data(model.index(0), SensorModel::MaximumRole).toDouble(), 65.0);
+        model.update(temp(55));
+        QCOMPARE(model.data(model.index(0), SensorModel::AverageRole).toDouble(), 60.0);
+    }
+
+    void hotTemperaturesStandOut() {
+        QCOMPARE(SensorModel::level("°C", 60), 0);
+        QCOMPARE(SensorModel::level("°C", 80), 1);
+        QCOMPARE(SensorModel::level("°C", 95), 2);
+        QCOMPARE(SensorModel::level("%", 99), 0);
+    }
+
+    void commandLineAnswersWithoutAWindow() {
+        QCOMPARE(runCommandLine({"rig"}), -1);
+        QCOMPARE(runCommandLine({"rig", "--version"}), 0);
+        QCOMPARE(runCommandLine({"rig", "frobnicate"}), 1);
+        QCOMPARE(runCommandLine({"rig", "report", "--yaml"}), 1);
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        // The fake Hyprland lives outside the theme directory, whose changes
+        // the Theme also follows.
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        // Once on start, and once more when the event socket connects.
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        // Events arrive in pieces; only a whole configreloaded line counts.
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void themeReachesHyprlandOnceItListens() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
+        QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void translatorSeesAFirstPick() {
+        // Before the first pick there is no ~/.config/omarchy to watch.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
+        Translator translator(dir.path() + "/omarchy/language", dir.path());
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
+        QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
+    }
+
+    void translatorPicksPluralForms() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "ru\n"));
+        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
+                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
+        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
+        // An untranslated counted string falls back to English, with English rules.
+        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
+    }
+
+    void englishCatalogListsEveryString() {
+        // en.json is what translators work from: every text the sources
+        // translate is in it, as itself or, when counted, as its English
+        // plural forms, and nothing else is.
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined())
+                problems << "missing from en.json: " + it.key();
+            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                    || value.toObject().value("other").toString() != it.key()))
+                problems << "counted, so needs its one and other forms: " + it.key();
+            else if (!it.value() && value.toString() != it.key())
+                problems << "should be itself: " + it.key();
+        }
+        for (const QString &key : english.keys())
+            if (!used.contains(key))
+                problems << "in en.json but no source translates it: " + key;
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        // A catalog may lack a string (it shows in English meanwhile), but what
+        // it has translates something in en.json, with the same placeholders,
+        // and a counted string has every form its language uses.
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty())
+                problems << code + ": not a JSON object, or empty";
+            // Some languages reach a form only at a million ("many" in French).
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n)
+                categories << Translator::pluralCategory(code, n);
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty())
+                        problems << where + "needs a translation";
+                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                        problems << where + "has other placeholders than the English";
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories)
+                        if (forms.value(category).toString().isEmpty())
+                            problems << where + "needs its " + category + " form";
+                    // A form other than "other" may say its number in words.
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other")
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        if (has != needed)
+                            problems << where + form.key() + " has other placeholders than the English";
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowLoadsAndAnswersTheKeyboard() {
+        // A temp language and theme, so the test never depends on the desktop's.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QTemporaryDir machine;
+        Backend backend(fakeMachine(machine.path()));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // The sensors table fills from the worker thread.
+        auto *list = item(window->contentItem(), "sensorList");
+        QVERIFY(list);
+        QTRY_VERIFY(list->property("count").toInt() > 5);
+        QTRY_COMPARE(backend.summary().size(), 6);
+
+        QCOMPARE(window->property("mode").toInt(), 1);
+        QTest::keyClick(window, '1');
+        QCOMPARE(window->property("mode").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->property("mode").toInt(), 1);
+
+        auto *status = item(window->contentItem(), "status");
+        QVERIFY(status);
+        QCOMPARE(status->property("text").toString(), QString("Live, every second"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(backend.paused());
+        QCOMPARE(backend.interval(), 0);
+        QCOMPARE(status->property("text").toString(), QString("Paused"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(!backend.paused());
+
+        // Behind other windows it keeps sampling, only more slowly.
+        backend.setActive(false);
+        QCOMPARE(backend.interval(), 5000);
+        QCOMPARE(status->property("text").toString(), QString("In the background, every 5 seconds"));
+        backend.setActive(true);
+
+        QTest::keyClick(window, 'R');
+        QTest::keyClick(window, Qt::Key_End);
+
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        // A Material popup animates out: `opened` drops at once, `visible` after.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(RigTests)
+#include "rig_tests.moc"

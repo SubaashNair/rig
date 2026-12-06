@@ -1,0 +1,19 @@
+#include "sampler.h"
+
+void Sampler::setInterval(int milliseconds) {
+    // Made here, on the worker thread, so its timeouts arrive here too.
+    if (!m_timer) {
+        m_timer = new QTimer(this);
+        connect(m_timer, &QTimer::timeout, this, &Sampler::sampleNow);
+    }
+    if (milliseconds <= 0) {
+        m_timer->stop();
+        return;
+    }
+    if (!m_timer->isActive() || m_timer->interval() != milliseconds)
+        m_timer->start(milliseconds);
+}
+
+void Sampler::sampleNow() { emit sampled(m_hardware.sample()); }
+
+void Sampler::summarize() { emit summarized(m_hardware.summary()); }

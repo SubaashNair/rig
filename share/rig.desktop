@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rig
+Name[da]=Rig
+Comment=See what's in your machine and how hot, fast and busy it is
+Comment[da]=Se hvad der er i din maskine, og hvor varm, hurtig og travl den er
+Exec=rig
+Icon=rig
+Terminal=false
+Categories=System;Monitor;
+Keywords=hardware;sensors;temperature;cpu;gpu;fan;hwinfo;
+StartupWMClass=rig

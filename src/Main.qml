@@ -43,7 +43,7 @@ ApplicationWindow {
     // Callers pass translator.language, so their bindings re-render the
     // numbers in the new language's format when it changes.
     function format(value, decimals, unit, language) {
-        return Number(value).toLocaleString(Qt.locale(), 'f', decimals) + " " + unit
+        return backend.sensors.format(value, decimals, unit)
     }
 
     function levelColor(level) {

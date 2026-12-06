@@ -112,7 +112,7 @@ void HistoryGraph::paint(QPainter *painter) {
     const QLocale locale;
     const bool degrees = m_unit == "°C";
     double step;
-    int decimals = 0;
+    int decimals;
     if (degrees) {
         // Whole steps around what's in view, at least 10 degrees tall, so a
         // steady reading doesn't look like a storm.
@@ -123,15 +123,22 @@ void HistoryGraph::paint(QPainter *painter) {
             hi = lo + 2 * step;
     } else {
         // A rate starts at nothing; the top is a round 1, 2 or 5 above the
-        // busiest moment, and a quiet line stays near the floor of 1.
+        // busiest moment, and a quiet line stays near the floor of 10 KB/s.
         lo = 0;
-        const double top = qMax(hi, 1.0);
+        const double top = qMax(hi, 0.01);
         const double magnitude = std::pow(10.0, std::floor(std::log10(top)));
         step = top / magnitude <= 2 ? magnitude / 2 : top / magnitude <= 5 ? magnitude : magnitude * 2;
         hi = std::ceil(top / step) * step;
-        decimals = step < 1 ? 1 : 0;
     }
-    auto label = [&](double v) { return locale.toString(v, 'f', decimals) + (degrees ? "°" : ""); };
+    // One unit down the whole scale: KB/s while the top is under 1 MB/s.
+    const bool kilobytes = !degrees && hi < 0.9995;
+    const double shownStep = kilobytes ? step * 1000 : step;
+    decimals = degrees ? 0 : shownStep < 0.995 ? (shownStep < 0.095 ? 2 : 1) : 0;
+    auto label = [&](double v) {
+        if (degrees)
+            return locale.toString(v, 'f', 0) + "°";
+        return locale.toString(kilobytes ? v * 1000 : v, 'f', decimals) + (kilobytes ? " KB/s" : " MB/s");
+    };
 
     // Room on the left for the scale's labels. Time runs left to right in
     // every language, as on a clock's chart, so this isn't mirrored.

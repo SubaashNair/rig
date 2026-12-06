@@ -1,6 +1,19 @@
 #include "sensormodel.h"
 
 #include <QHash>
+#include <QLocale>
+
+#include <cmath>
+
+QString SensorModel::formatReading(double value, int decimals, const QString &unit) {
+    const QLocale locale;
+    // Below what would round to 1,000 KB/s; above it, MB/s.
+    if (unit == "MB/s" && std::abs(value) < 0.9995) {
+        const double kilobytes = value * 1000;
+        return locale.toString(kilobytes, 'f', std::abs(kilobytes) < 9.95 ? 1 : 0) + " KB/s";
+    }
+    return locale.toString(value, 'f', decimals) + " " + unit;
+}
 
 QHash<int, QByteArray> SensorModel::roleNames() const {
     return {{SectionRole, "section"},   {LabelRole, "label"},     {UnitRole, "unit"},

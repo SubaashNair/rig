@@ -583,6 +583,19 @@ private slots:
         QVERIFY(model.get(7).isEmpty());
     }
 
+    void smallRatesReadInKilobytes() {
+        // The tests run in English; the Translator sets the default locale.
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        QCOMPARE(SensorModel::formatReading(0, 2, "MB/s"), QString("0.0 KB/s"));
+        QCOMPARE(SensorModel::formatReading(0.0032, 2, "MB/s"), QString("3.2 KB/s"));
+        QCOMPARE(SensorModel::formatReading(0.4567, 2, "MB/s"), QString("457 KB/s"));
+        // What would round to 1,000 KB/s is 1.00 MB/s.
+        QCOMPARE(SensorModel::formatReading(0.9997, 2, "MB/s"), QString("1.00 MB/s"));
+        QCOMPARE(SensorModel::formatReading(12.345, 2, "MB/s"), QString("12.35 MB/s"));
+        QCOMPARE(SensorModel::formatReading(1234.5, 0, "MHz"), QString("1,235 MHz"));
+        QCOMPARE(SensorModel::formatReading(0.5, 1, "%"), QString("0.5 %"));
+    }
+
     void hotTemperaturesStandOut() {
         QCOMPARE(SensorModel::level("°C", 60), 0);
         QCOMPARE(SensorModel::level("°C", 80), 1);

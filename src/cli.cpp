@@ -7,6 +7,7 @@
 #include <QTextStream>
 
 #include "hardware.h"
+#include "sensormodel.h"
 
 namespace {
 
@@ -75,8 +76,8 @@ int runCommandLine(const QStringList &arguments) {
         }
         out << "  " << r.value("label").toString() << ": ";
         if (r.contains("value"))
-            out << QString::number(r.value("value").toDouble(), 'f', r.value("decimals").toInt()) << " "
-                << r.value("unit").toString();
+            out << SensorModel::formatReading(r.value("value").toDouble(), r.value("decimals").toInt(),
+                                              r.value("unit").toString());
         else
             out << r.value("text").toString();
         out << "\n";

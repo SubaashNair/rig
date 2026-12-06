@@ -53,6 +53,14 @@ public:
     static int level(const QString &unit, double value);
     Q_INVOKABLE int temperatureLevel(double value) const { return level("°C", value); }
 
+    // A reading as it's shown, in the current language's number format. Rates
+    // are kept in MB/s, and shown in KB/s below 1 MB/s, so a quiet network
+    // card reads 3.2 KB/s rather than 0.00 MB/s.
+    static QString formatReading(double value, int decimals, const QString &unit);
+    Q_INVOKABLE QString format(double value, int decimals, const QString &unit) const {
+        return formatReading(value, decimals, unit);
+    }
+
     // A row's readings as (milliseconds, value), oldest first; null for a
     // key that isn't a number.
     const QList<QPointF> *history(const QString &key) const;

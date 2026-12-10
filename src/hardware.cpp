@@ -46,6 +46,21 @@ QVariantMap state(const QString &key, const QString &section, const QString &lab
 
 QVariantMap row(const QString &label, const QString &value) { return {{"label", label}, {"value", value}}; }
 
+// A card of the summary: the part it's about (cpu, system, mem, gpu, disk,
+// battery, os) so the window can color it, and the row it leads with, set
+// large in its header.
+QVariantMap summaryCard(const QString &kind, const QString &title, const QVariantList &rows,
+                        const QString &headlineLabel = {}) {
+    QVariantMap card{{"kind", kind}, {"title", title}, {"rows", rows}};
+    for (const QVariant &r : rows)
+        if (!headlineLabel.isEmpty() && r.toMap().value("label").toString() == headlineLabel) {
+            card["headline"] = r.toMap().value("value");
+            card["headlineLabel"] = headlineLabel;
+            break;
+        }
+    return card;
+}
+
 QString dataSize(double bytes) { return QLocale().formattedDataSize(qint64(bytes), 1, QLocale::DataSizeIecFormat); }
 
 QString megahertz(double mhz) { return QLocale().toString(qRound(mhz)) + " MHz"; }
@@ -377,7 +392,7 @@ QVariantList Hardware::summary() {
             rows << row(tr("Governor"), governor);
         if (!microcode.isEmpty())
             rows << row(tr("Microcode"), microcode);
-        cards << QVariantMap{{"title", tr("Processor")}, {"rows", rows}};
+        cards << summaryCard("cpu", tr("Processor"), rows, tr("Model"));
     }
 
     // The machine and its board.
@@ -405,7 +420,7 @@ QVariantList Hardware::summary() {
         add(tr("BIOS date"), {"bios_date"});
         if (rows.isEmpty())
             rows << row(tr("Firmware"), tr("Not reported by this machine"));
-        cards << QVariantMap{{"title", tr("System")}, {"rows", rows}};
+        cards << summaryCard("system", tr("System"), rows, tr("Product"));
     }
 
     // Memory.
@@ -418,7 +433,7 @@ QVariantList Hardware::summary() {
         QVariantList rows;
         rows << row(tr("Installed"), dataSize(info.value("MemTotal") * 1024));
         rows << row(tr("Swap"), info.value("SwapTotal") > 0 ? dataSize(info.value("SwapTotal") * 1024) : tr("None"));
-        cards << QVariantMap{{"title", tr("Memory")}, {"rows", rows}};
+        cards << summaryCard("mem", tr("Memory"), rows, tr("Installed"));
     }
 
     // Graphics, one card each.
@@ -436,7 +451,7 @@ QVariantList Hardware::summary() {
             rows << row(tr("Power state"), tr("Asleep"));
         else if (power == "active")
             rows << row(tr("Power state"), tr("Awake"));
-        cards << QVariantMap{{"title", tr("Graphics")}, {"rows", rows}};
+        cards << summaryCard("gpu", tr("Graphics"), rows, tr("Model"));
     }
 
     // Storage: whole disks, not partitions, loops or RAM disks.
@@ -466,7 +481,7 @@ QVariantList Hardware::summary() {
         }
         if (rows.isEmpty())
             rows << row(tr("Disks"), tr("None found"));
-        cards << QVariantMap{{"title", tr("Storage")}, {"rows", rows}};
+        cards << summaryCard("disk", tr("Storage"), rows);
     }
 
     // Batteries, with how worn they are.
@@ -493,7 +508,7 @@ QVariantList Hardware::summary() {
                 rows << row(tr("Health"), QLocale().toString(100.0 * full / design, 'f', 0) + " %");
             if (readNumber(dir + "cycle_count", &cycles) && cycles > 0)
                 rows << row(tr("Charge cycles"), QLocale().toString(qRound(cycles)));
-            cards << QVariantMap{{"title", tr("Battery")}, {"rows", rows}};
+            cards << summaryCard("battery", tr("Battery"), rows, tr("Model"));
         }
     }
 
@@ -509,7 +524,7 @@ QVariantList Hardware::summary() {
         rows << row(tr("Distribution"), pretty.isEmpty() ? QSysInfo::prettyProductName() : pretty);
         rows << row(tr("Kernel"), QSysInfo::kernelVersion());
         rows << row(tr("Architecture"), QSysInfo::currentCpuArchitecture());
-        cards << QVariantMap{{"title", tr("Operating system")}, {"rows", rows}};
+        cards << summaryCard("os", tr("Operating system"), rows, tr("Distribution"));
     }
     return cards;
 }

@@ -16,6 +16,10 @@ class SensorModel : public QAbstractListModel {
     // The rows worth a graph, temperatures and throughput, as { key,
     // section, label, unit, decimals }.
     Q_PROPERTY(QVariantList graphed READ graphed NOTIFY graphedChanged)
+    // The sections in the order the samples give, as { title, kind }, where
+    // kind names the part (cpu, mem, gpu, disk, net, battery, hwmon) so the
+    // window can give each its own color.
+    Q_PROPERTY(QVariantList sections READ sections NOTIFY sectionsChanged)
 
 public:
     enum Role {
@@ -40,6 +44,9 @@ public:
     int count() const { return int(m_rows.size()); }
 
     QVariantList graphed() const { return m_graphed; }
+    QVariantList sections() const { return m_sections; }
+    // The part a key reads, from its prefix: "cpu/usage" is cpu, "disk:sda/read" disk.
+    static QString kindOf(const QString &key);
     static bool isGraphed(const QString &unit) { return unit == "°C" || unit == "MB/s"; }
 
     // Takes a sample from Hardware::sample(), taken now or, in tests, at
@@ -73,6 +80,7 @@ public:
 signals:
     void countChanged();
     void graphedChanged();
+    void sectionsChanged();
     // After every sample, once the rows hold it.
     void sampled();
 
@@ -91,6 +99,7 @@ private:
     QList<Row> m_rows;
     QHash<QString, int> m_index;
     QVariantList m_graphed;
+    QVariantList m_sections;
     QElapsedTimer m_clock;
     qint64 m_latest = 0;
 };

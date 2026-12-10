@@ -34,7 +34,6 @@ ApplicationWindow {
     readonly property color panel: theme.colors.lighter_background
         || Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05))
     readonly property color muted: theme.colors.dark_foreground || theme.colors.muted || theme.foreground
-    readonly property int columnWidth: 112
 
     // Sampling slows down behind other windows rather than stopping, so the
     // lowest and highest still catch what ran meanwhile.
@@ -61,14 +60,7 @@ ApplicationWindow {
     }
 
     function scroll(by) {
-        const view = win.mode === 0 ? summaryView : win.mode === 1 ? sensorList : graphsView
-        // A ListView only estimates the height of rows it hasn't made yet, so
-        // the ends are found by the view itself.
-        if (view === sensorList && Math.abs(by) >= 1e9) {
-            by > 0 ? sensorList.positionViewAtEnd() : sensorList.positionViewAtBeginning()
-            return
-        }
-        // A ListView with sections doesn't start at 0: its top is originY.
+        const view = win.mode === 0 ? summaryDashboard.view : win.mode === 1 ? sensorDashboard.view : graphsDashboard.view
         const top = view.originY
         const bottom = Math.max(top, top + view.contentHeight - view.height)
         view.contentY = Math.max(top, Math.min(bottom, view.contentY + by))
@@ -195,371 +187,31 @@ ApplicationWindow {
                 currentIndex: win.mode
 
                 // The summary: what's in the machine, a card per part.
-                Item {
-                    Flickable {
-                        id: summaryView
-                        objectName: "summaryView"
-                        anchors.fill: parent
-                        contentHeight: cards.implicitHeight + 40
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-
-                        GridLayout {
-                            id: cards
-                            x: 20
-                            y: 20
-                            width: summaryView.width - 40
-                            columns: Math.max(1, Math.floor(width / 440))
-                            columnSpacing: 16
-                            rowSpacing: 16
-
-                            Repeater {
-                                model: backend.summary
-                                delegate: Rectangle {
-                                    id: card
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.alignment: Qt.AlignTop
-                                    implicitHeight: cardContent.implicitHeight + 32
-                                    radius: theme.radius
-                                    color: win.panel
-
-                                    ColumnLayout {
-                                        id: cardContent
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 16
-                                        spacing: 6
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            Layout.bottomMargin: 4
-                                            text: card.modelData.title
-                                            color: theme.accent
-                                            font.bold: true
-                                            font.pixelSize: 15
-                                            elide: Text.ElideRight
-                                        }
-                                        Repeater {
-                                            model: card.modelData.rows
-                                            delegate: RowLayout {
-                                                required property var modelData
-                                                Layout.fillWidth: true
-                                                spacing: 12
-                                                Label {
-                                                    Layout.preferredWidth: 150
-                                                    Layout.alignment: Qt.AlignTop
-                                                    text: modelData.label
-                                                    color: win.muted
-                                                    elide: Text.ElideRight
-                                                }
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    text: modelData.value
-                                                    wrapMode: Text.Wrap
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        visible: backend.summary.length === 0
-                        text: qsTr("Reading the hardware…")
-                        color: win.muted
-                    }
+                SummaryDashboard {
+                    id: summaryDashboard
+                    panel: win.panel
+                    muted: win.muted
                 }
 
-                // The sensors: every reading, with its lowest, highest and
-                // average since the window opened.
-                Item {
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 20
-                        anchors.rightMargin: 20
-                        anchors.topMargin: 12
-                        spacing: 4
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 12
-                            Layout.rightMargin: 12
-                            spacing: 8
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Sensor")
-                                color: win.muted
-                                font.bold: true
-                            }
-                            Repeater {
-                                model: [qsTr("Current"), qsTr("Lowest"), qsTr("Highest"), qsTr("Average")]
-                                delegate: Label {
-                                    required property string modelData
-                                    Layout.preferredWidth: win.columnWidth
-                                    horizontalAlignment: Text.AlignRight
-                                    text: modelData
-                                    color: win.muted
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-                            }
-                        }
-
-                        ListView {
-                            id: sensorList
-                            objectName: "sensorList"
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: backend.sensors
-                            ScrollBar.vertical: ScrollBar {}
-
-                            // Rows are rebuilt when a sensor comes or goes (a GPU
-                            // waking up); keep the place in the list across it.
-                            property real keptY: 0
-                            property bool keptEnd: false
-                            Connections {
-                                target: backend.sensors
-                                function onModelAboutToBeReset() {
-                                    sensorList.keptY = sensorList.contentY - sensorList.originY
-                                    sensorList.keptEnd = sensorList.contentY > sensorList.originY && sensorList.atYEnd
-                                }
-                                function onModelReset() {
-                                    Qt.callLater(() => {
-                                        if (sensorList.keptEnd) {
-                                            sensorList.positionViewAtEnd()
-                                            return
-                                        }
-                                        sensorList.contentY = sensorList.originY
-                                        win.scroll(sensorList.keptY)
-                                    })
-                                }
-                            }
-
-                            section.property: "section"
-                            section.delegate: Item {
-                                required property string section
-                                width: ListView.view.width
-                                height: 40
-                                Label {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    anchors.leftMargin: 12
-                                    anchors.bottomMargin: 6
-                                    text: section
-                                    color: theme.accent
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            delegate: Rectangle {
-                                id: sensorRow
-                                required property int index
-                                required property string label
-                                required property string unit
-                                required property int decimals
-                                required property bool hasValue
-                                required property real current
-                                required property real minimum
-                                required property real maximum
-                                required property real average
-                                required property string text
-                                required property int level
-                                width: ListView.view.width
-                                height: 30
-                                radius: Math.min(4, theme.radius)
-                                color: index % 2 === 0 ? win.panel : "transparent"
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: 8
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: sensorRow.label
-                                        elide: Text.ElideRight
-                                    }
-                                    Label {
-                                        visible: !sensorRow.hasValue
-                                        Layout.preferredWidth: win.columnWidth * 4 + 24
-                                        horizontalAlignment: Text.AlignRight
-                                        text: sensorRow.text
-                                        color: win.muted
-                                        elide: Text.ElideRight
-                                    }
-                                    Repeater {
-                                        model: sensorRow.hasValue ? [sensorRow.current, sensorRow.minimum,
-                                                                     sensorRow.maximum, sensorRow.average] : []
-                                        delegate: Label {
-                                            required property int index
-                                            required property real modelData
-                                            Layout.preferredWidth: win.columnWidth
-                                            horizontalAlignment: Text.AlignRight
-                                            text: win.format(modelData, sensorRow.decimals, sensorRow.unit, translator.language)
-                                            color: index === 0 ? win.levelColor(sensorRow.level)
-                                                               : theme.foreground
-                                            font.bold: index === 0
-                                            font.features: { "tnum": 1 }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        visible: backend.sensors.count === 0
-                        text: qsTr("Reading the sensors…")
-                        color: win.muted
-                    }
+                // The sensors: a card per part, a tile per reading, with
+                // its lowest, average and highest since the window opened.
+                SensorDashboard {
+                    id: sensorDashboard
+                    panel: win.panel
+                    muted: win.muted
+                    format: win.format
+                    levelColor: win.levelColor
                 }
 
                 // The graphs: each temperature, and each drive's and network
                 // card's traffic, over the last few minutes.
-                Item {
-                    Flickable {
-                        id: graphsView
-                        objectName: "graphsView"
-                        anchors.fill: parent
-                        contentHeight: graphsContent.implicitHeight + 40
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-
-                        ColumnLayout {
-                            id: graphsContent
-                            x: 20
-                            y: 16
-                            width: graphsView.width - 40
-                            spacing: 12
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 12
-                                Label {
-                                    objectName: "spanLabel"
-                                    text: qsTr("Last %Ln minutes", "", win.span / 60)
-                                    font.bold: true
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: qsTr("- and + show more or less")
-                                    color: win.muted
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            GridLayout {
-                                Layout.fillWidth: true
-                                columns: Math.max(1, Math.floor(width / 420))
-                                columnSpacing: 16
-                                rowSpacing: 16
-
-                                Repeater {
-                                    model: backend.sensors.graphed
-                                    delegate: Rectangle {
-                                        id: graphCard
-                                        objectName: "graphCard"
-                                        required property var modelData
-                                        readonly property string unit: modelData.unit
-                                        readonly property bool degrees: unit === "°C"
-                                        // Temperatures to a tenth; rates as the sensors table has them.
-                                        readonly property int decimals: degrees ? 1 : modelData.decimals
-                                        Layout.fillWidth: true
-                                        implicitHeight: 210
-                                        radius: theme.radius
-                                        color: win.panel
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 14
-                                            spacing: 2
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    text: graphCard.modelData.section + " · " + graphCard.modelData.label
-                                                    // Explicit, so mirroring takes it to the right
-                                                    // even while the text itself is English.
-                                                    horizontalAlignment: Text.AlignLeft
-                                                    elide: Text.ElideRight
-                                                    font.bold: true
-                                                }
-                                                Label {
-                                                    text: graph.hasData
-                                                          ? win.format(graph.current, graphCard.decimals, graphCard.unit, translator.language) : ""
-                                                    color: graphCard.degrees
-                                                           ? win.levelColor(backend.sensors.temperatureLevel(graph.current))
-                                                           : theme.foreground
-                                                    font.bold: true
-                                                    font.pixelSize: 18
-                                                    font.features: { "tnum": 1 }
-                                                }
-                                            }
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: graph.hasData
-                                                      ? qsTr("Lowest %1 · Highest %2")
-                                                            .arg(win.format(graph.lowest, graphCard.decimals, graphCard.unit, translator.language))
-                                                            .arg(win.format(graph.highest, graphCard.decimals, graphCard.unit, translator.language))
-                                                      : qsTr("Collecting readings…")
-                                                horizontalAlignment: Text.AlignLeft
-                                                color: win.muted
-                                                elide: Text.ElideRight
-                                            }
-                                            HistoryGraph {
-                                                id: graph
-                                                Layout.fillWidth: true
-                                                Layout.fillHeight: true
-                                                Layout.topMargin: 8
-                                                source: backend.sensors
-                                                key: graphCard.modelData.key
-                                                span: win.span
-                                                unit: graphCard.unit
-                                                // Rates in their own color, so they read apart
-                                                // from temperatures at a glance.
-                                                lineColor: !graphCard.degrees ? (theme.colors.cyan || theme.accent)
-                                                           : graph.hasData && backend.sensors.temperatureLevel(graph.current) > 0
-                                                           ? win.levelColor(backend.sensors.temperatureLevel(graph.current))
-                                                           : theme.accent
-                                                hotColor: theme.colors.red || theme.foreground
-                                                gridColor: theme.colors.selection || win.muted
-                                                textColor: win.muted
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        visible: backend.sensors.count > 0 && backend.sensors.graphed.length === 0
-                        text: qsTr("This machine reports nothing to graph")
-                        color: win.muted
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: backend.sensors.count === 0
-                        text: qsTr("Reading the sensors…")
-                        color: win.muted
-                    }
+                GraphsDashboard {
+                    id: graphsDashboard
+                    panel: win.panel
+                    muted: win.muted
+                    format: win.format
+                    levelColor: win.levelColor
+                    span: win.span
                 }
 
                 // The processes: what's running, and what it uses.

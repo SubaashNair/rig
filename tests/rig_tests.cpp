@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cmath>
 #include <unistd.h>
 
 #include "backend.h"
@@ -22,6 +23,7 @@
 #include "processes.h"
 #include "processmodel.h"
 #include "sensormodel.h"
+#include "sensorsection.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -48,6 +50,14 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
+}
+
+// How many items under this one have the name, as Repeater makes them.
+int countItems(QQuickItem *from, const QString &name) {
+    int n = 0;
+    for (auto *child : from->childItems())
+        n += (child->objectName() == name) + countItems(child, name);
+    return n;
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
@@ -385,6 +395,11 @@ private slots:
         QCOMPARE(cardValue(card(summary, "Graphics"), "Model"), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
         QCOMPARE(cardValue(card(summary, "Graphics"), "Power state"), QString("Asleep"));
         QCOMPARE(cardValue(card(summary, "Operating system"), "Distribution"), QString("Example Linux"));
+        // Each card names its part and leads with what the part is.
+        QCOMPARE(card(summary, "Graphics").value("kind").toString(), QString("gpu"));
+        QCOMPARE(card(summary, "Graphics").value("headline").toString(), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
+        QCOMPARE(card(summary, "Graphics").value("headlineLabel").toString(), QString("Model"));
+        QCOMPARE(card(summary, "Operating system").value("kind").toString(), QString("os"));
     }
 
     void sensorModelKeepsLowestHighestAndAverage() {
@@ -415,6 +430,51 @@ private slots:
         QCOMPARE(model.data(model.index(0), SensorModel::MaximumRole).toDouble(), 65.0);
         model.update(temp(55));
         QCOMPARE(model.data(model.index(0), SensorModel::AverageRole).toDouble(), 60.0);
+    }
+
+    void sensorSectionsSplitTheSensorsByPart() {
+        SensorModel model;
+        auto sample = [](double core, double load) {
+            return QVariantList{
+                QVariantMap{{"key", "cpu/usage"}, {"section", "Processor"}, {"label", "Total usage"},
+                            {"value", load}, {"unit", "%"}, {"decimals", 1}},
+                QVariantMap{{"key", "hwmon:hwmon1/temp1"}, {"section", "Processor"}, {"label", "Core 0"},
+                            {"value", core}, {"unit", "°C"}, {"decimals", 1}},
+                QVariantMap{{"key", "hwmon:hwmon4/temp1"}, {"section", "Drive"}, {"label", "Composite"},
+                            {"value", 40.0}, {"unit", "°C"}, {"decimals", 1}},
+                QVariantMap{{"key", "disk:sda/read"}, {"section", "Drive"}, {"label", "Read"},
+                            {"value", 1.5}, {"unit", "MB/s"}, {"decimals", 2}},
+                QVariantMap{{"key", "mem/load"}, {"section", "Memory"}, {"label", "Load"},
+                            {"value", 30.0}, {"unit", "%"}, {"decimals", 1}}};
+        };
+        model.update(sample(60, 10));
+
+        // The sections in order, each with the part it reads; a drive is a
+        // drive even though its temperature comes first, from hwmon.
+        const QVariantList sections = model.sections();
+        QCOMPARE(sections.size(), 3);
+        QCOMPARE(sections[0].toMap().value("kind").toString(), QString("cpu"));
+        QCOMPARE(sections[1].toMap().value("title").toString(), QString("Drive"));
+        QCOMPARE(sections[1].toMap().value("kind").toString(), QString("disk"));
+        QCOMPARE(sections[2].toMap().value("kind").toString(), QString("mem"));
+
+        SensorSection processor;
+        processor.setSource(&model);
+        processor.setSection("Processor");
+        QCOMPARE(processor.count(), 2);
+        QCOMPARE(processor.hottest(), 60.0);
+
+        // A new sample updates the section in place.
+        model.update(sample(75, 20));
+        QCOMPARE(processor.count(), 2);
+        QCOMPARE(processor.hottest(), 75.0);
+        QCOMPARE(processor.index(0, 0).data(SensorModel::CurrentRole).toDouble(), 20.0);
+
+        SensorSection memory;
+        memory.setSource(&model);
+        memory.setSection("Memory");
+        QCOMPARE(memory.count(), 1);
+        QVERIFY(std::isnan(memory.hottest()));
     }
 
     void sensorModelKeepsHalfAnHourOfHistory() {
@@ -823,10 +883,11 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // The sensors table fills from the worker thread.
-        auto *list = item(window->contentItem(), "sensorList");
-        QVERIFY(list);
-        QTRY_VERIFY(list->property("count").toInt() > 5);
+        // The sensors fill from the worker thread, a card per part.
+        QVERIFY(item(window->contentItem(), "sensorView"));
+        QTRY_VERIFY(backend.sensors()->count() > 5);
+        QTRY_VERIFY(backend.sensors()->sections().size() > 1);
+        QTRY_COMPARE(countItems(window->contentItem(), "sensorCard"), int(backend.sensors()->sections().size()));
         QTRY_COMPARE(backend.summary().size(), 6);
 
         QCOMPARE(window->property("mode").toInt(), 1);
@@ -856,6 +917,9 @@ private slots:
         QCOMPARE(window->property("mode").toInt(), 2);
         // Three temperatures, the drive's reads and writes, the card's traffic.
         QTRY_COMPARE(backend.sensors()->graphed().size(), 7);
+        QTRY_COMPARE(countItems(window->contentItem(), "graphCard"), 7);
+        QCOMPARE(countItems(window->contentItem(), "ringGauge"), 7);
+        QCOMPARE(countItems(window->contentItem(), "summaryCard"), 6);
         auto *span = item(window->contentItem(), "spanLabel");
         QVERIFY(span);
         QCOMPARE(span->property("text").toString(), QString("Last 5 minutes"));

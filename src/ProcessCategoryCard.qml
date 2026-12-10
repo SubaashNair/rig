@@ -162,25 +162,34 @@ Rectangle {
                 }
 
                 RowLayout {
+                    id: memberRow
                     anchors.fill: parent
                     anchors.leftMargin: 8
                     anchors.rightMargin: 8
                     spacing: 6
                     Label {
+                        id: memberName
+                        objectName: "categoryGroupName"
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignLeft
                         text: member.modelData.name
                         font.pixelSize: 12
                         elide: Text.ElideRight
                     }
+                    // How many there are gives way first, so the name reads whole.
                     Label {
+                        id: memberCount
+                        objectName: "categoryGroupCount"
                         visible: card.roomy && member.modelData.count > 1
+                                 && memberName.implicitWidth + implicitWidth + memberSize.implicitWidth
+                                    + 2 * memberRow.spacing <= memberRow.width
                         text: "×" + member.modelData.count
                         color: card.muted
                         font.pixelSize: 11
                         font.features: { "tnum": 1 }
                     }
                     Label {
+                        id: memberSize
                         visible: card.roomy
                         text: card.compactSize(member.modelData.memory, translator.language)
                         color: card.muted

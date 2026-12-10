@@ -220,6 +220,7 @@ ApplicationWindow {
                     muted: win.muted
                     panel: win.panel
                     rightToLeft: win.rightToLeft
+                    covered: help.opened
                 }
             }
         }

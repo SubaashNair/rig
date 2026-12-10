@@ -1147,6 +1147,13 @@ private slots:
         QCOMPARE(model->category(), QString("apps"));
         QVERIFY(chip->isVisible());
         QCOMPARE(processCount->property("text").toString(), QString("1 of 1 shown"));
+        // With the shortcuts open, Escape closes them and leaves the kind picked.
+        auto *shortcuts = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(shortcuts->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!shortcuts->property("visible").toBool());
+        QCOMPARE(model->category(), QString("apps"));
         auto *editorGroup = item(apps, "categoryGroup");
         QVERIFY(editorGroup);
         QTest::mouseClick(window, Qt::LeftButton, {},

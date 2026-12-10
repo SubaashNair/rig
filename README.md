@@ -50,13 +50,15 @@ bin/test
 cmake --install build --prefix ~/.local   # appears in the app launcher
 ```
 
-To draw the icon in the Omarchy theme's colors, as Omarchy's own apps are, add it to the papercraft icon set and redraw the icons:
+To draw the icon in the Omarchy theme's colors, as Omarchy's own apps are, add it to the papercraft and arcade icon sets and redraw the icons in the set you use:
 
 ```bash
-mkdir -p ~/.config/omarchy/icons/papercraft
-cp share/rig.svg.tpl ~/.config/omarchy/icons/papercraft/
+for set in papercraft arcade; do
+  mkdir -p ~/.config/omarchy/icons/$set
+  cp share/icons/$set/rig.svg.tpl ~/.config/omarchy/icons/$set/
+done
 rm -f ~/.local/share/icons/hicolor/scalable/apps/rig.svg   # only if installed with cmake before
-omarchy icons set papercraft
+omarchy icons set "$(omarchy-icons-current --id)"
 ```
 
 The picture of the processes is of a made-up machine, drawn by a test:

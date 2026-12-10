@@ -13,6 +13,9 @@ Item {
     required property color muted
     required property color panel
     required property bool rightToLeft
+    // While a popup of the window's, such as the shortcuts, is over the table,
+    // Escape closes that rather than stepping out of a kind of process.
+    property bool covered: false
 
     // While the filter or the dialog has the keyboard, the window's
     // single-key shortcuts stand aside, or typing a Q would quit.
@@ -136,7 +139,7 @@ Item {
     // Escape steps back out: from an app to its kind, from a kind to everything.
     Shortcut {
         sequence: "Escape"
-        enabled: table.visible && !table.typing && table.processes.category !== ""
+        enabled: table.visible && !table.typing && !table.covered && table.processes.category !== ""
         onActivated: table.processes.narrow(table.processes.group !== "" ? table.processes.category : "")
     }
 

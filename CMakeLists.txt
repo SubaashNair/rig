@@ -36,5 +36,14 @@ set_tests_properties(rig_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 include(GNUInstallDirs)
 install(TARGETS rig RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/rig.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES share/rig.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+# Omarchy draws share/rig.svg.tpl in the theme's colors and links it over the
+# icon in ~/.local, so a link already there is left as it is.
+install(CODE "
+  set(rig_icon_dir \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps\")
+  if(IS_SYMLINK \"\$ENV{DESTDIR}\${rig_icon_dir}/rig.svg\")
+    message(STATUS \"Keeping the theme's icon: \$ENV{DESTDIR}\${rig_icon_dir}/rig.svg\")
+  else()
+    file(INSTALL \"${CMAKE_CURRENT_SOURCE_DIR}/share/rig.svg\" DESTINATION \"\${rig_icon_dir}\")
+  endif()
+")
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rig)

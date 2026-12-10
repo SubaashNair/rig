@@ -14,7 +14,21 @@ class ProcessModel : public QAbstractListModel {
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
 
 public:
-    enum Role { PidRole = Qt::UserRole + 1, NameRole, UserRole, CommandRole, CpuRole, MemoryRole, ThreadsRole, StartedRole };
+    enum Role {
+        PidRole = Qt::UserRole + 1,
+        NameRole,
+        UserRole,
+        CommandRole,
+        CpuRole,
+        MemoryRole,
+        ThreadsRole,
+        StartedRole,
+        // The share of installed memory, in percent, or -1 when unknown.
+        MemoryShareRole,
+        // How heavy the CPU and memory use is: 0 light, 1 moderate, 2 heavy.
+        CpuLevelRole,
+        MemoryLevelRole,
+    };
 
     using QAbstractListModel::QAbstractListModel;
 
@@ -28,6 +42,15 @@ public:
     void setSortBy(const QString &column);
     QString filter() const { return m_filter; }
     void setFilter(const QString &filter);
+
+    // The installed memory in bytes, for each process's share of it.
+    void setMemoryTotal(double bytes) { m_memoryTotal = bytes; }
+
+    // A whole thread of an eight-thread machine is 12.5 %: moderate from a
+    // little under half a thread's work, heavy from two threads' worth.
+    static int cpuLevel(double percent) { return percent >= 25 ? 2 : percent >= 5 ? 1 : 0; }
+    // Of installed memory: 2 % of 32 GiB is 650 MiB, 10 % over 3 GiB.
+    static int memoryLevel(double percent) { return percent >= 10 ? 2 : percent >= 2 ? 1 : 0; }
 
     // Takes a sample from Processes::sample().
     void update(const QVariantList &sample);
@@ -58,4 +81,5 @@ private:
     QList<Row> m_rows;
     QString m_sortBy = "cpu";
     QString m_filter;
+    double m_memoryTotal = 0;
 };

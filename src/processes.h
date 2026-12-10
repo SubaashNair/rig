@@ -25,6 +25,8 @@ public:
     // boot): an ID freed by an exited process can be handed to a new one, and
     // that one must never be ended by mistake.
     static EndResult end(const QString &proc, int pid, qint64 started, bool force);
+    // The installed memory in bytes, from meminfo; 0 when it can't be read.
+    static double memoryTotal(const QString &proc);
 
 private:
     QString userName(uint uid);

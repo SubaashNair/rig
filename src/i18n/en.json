@@ -60,6 +60,7 @@
   "Graphics": "Graphics",
   "Graphs": "Graphs",
   "Health": "Health",
+  "Heavy": "Heavy",
   "High": "High",
   "ID": "ID",
   "In the background, every %1 seconds": "In the background, every %1 seconds",
@@ -73,6 +74,7 @@
     "one": "Last %Ln minute",
     "other": "Last %Ln minutes"
   },
+  "Light": "Light",
   "Live, every second": "Live, every second",
   "Load": "Load",
   "Low": "Low",
@@ -83,6 +85,7 @@
   "Memory clock": "Memory clock",
   "Microcode": "Microcode",
   "Model": "Model",
+  "Moderate": "Moderate",
   "Motherboard": "Motherboard",
   "Name": "Name",
   "Network: %1": "Network: %1",

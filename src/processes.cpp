@@ -131,3 +131,10 @@ Processes::EndResult Processes::end(const QString &proc, int pid, qint64 started
         return EndResult::Ended;
     return errno == EPERM ? EndResult::NotAllowed : EndResult::Gone;
 }
+
+double Processes::memoryTotal(const QString &proc) {
+    for (const QByteArray &line : readAll(proc + "/meminfo").split('\n'))
+        if (line.startsWith("MemTotal:"))
+            return line.mid(9).trimmed().split(' ').value(0).toDouble() * 1024;
+    return 0;
+}

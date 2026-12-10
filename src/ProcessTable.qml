@@ -70,6 +70,50 @@ Item {
                            : mib.toLocaleString(Qt.locale(), 'f', 1) + " MiB"
     }
 
+    // Light use in green, moderate in yellow, heavy in red.
+    function levelColor(level) {
+        return level === 2 ? (theme.colors.red || theme.foreground)
+             : level === 1 ? (theme.colors.yellow || theme.foreground)
+             : (theme.colors.green || theme.accent)
+    }
+
+    // A value in a pill of its level's color, filled from the start as far as
+    // the value goes, so the heavy rows stand out as the list scrolls by.
+    component UsagePill: Rectangle {
+        id: pill
+        property string text
+        property int level
+        // How far the fill reaches, from 0 to 1.
+        property real fraction
+        readonly property color hue: table.levelColor(level)
+        implicitHeight: 22
+        radius: height / 2
+        color: Qt.rgba(hue.r, hue.g, hue.b, 0.10)
+        border.color: Qt.rgba(hue.r, hue.g, hue.b, level > 0 ? 0.45 : 0.20)
+        clip: true
+
+        // Too little to fill reads as nothing, rather than as a sliver.
+        Rectangle {
+            readonly property real reach: pill.width * Math.max(0, Math.min(1, pill.fraction))
+            visible: reach >= pill.height / 2 || pill.level > 0
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: Math.max(pill.height, reach)
+            radius: pill.radius
+            color: Qt.rgba(pill.hue.r, pill.hue.g, pill.hue.b, 0.42)
+        }
+        Label {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: pill.text
+            color: pill.hue
+            font.bold: pill.level > 0
+            font.features: { "tnum": 1 }
+        }
+    }
+
     Timer {
         id: messageTimer
         interval: 6000
@@ -112,6 +156,34 @@ Item {
                 Keys.onEnterPressed: table.forceActiveFocus()
             }
             Item { Layout.fillWidth: true }
+            // What the colors of the CPU and memory pills mean.
+            Repeater {
+                model: [
+                    { level: 0, name: qsTr("Light") },
+                    { level: 1, name: qsTr("Moderate") },
+                    { level: 2, name: qsTr("Heavy") }
+                ]
+                delegate: RowLayout {
+                    required property var modelData
+                    spacing: 6
+                    Rectangle {
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
+                        radius: 4
+                        color: table.levelColor(modelData.level)
+                    }
+                    Label {
+                        text: modelData.name
+                        color: table.muted
+                        font.pixelSize: 12
+                    }
+                }
+            }
+            Rectangle {
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 16
+                color: theme.colors.selection || table.muted
+            }
             Label {
                 objectName: "processCount"
                 text: table.processes.filter.trim() !== ""
@@ -133,8 +205,8 @@ Item {
                     { key: "name", title: qsTr("Name"), width: -1, descending: false },
                     { key: "user", title: qsTr("User"), width: 120, descending: false },
                     { key: "pid", title: qsTr("ID"), width: 80, descending: false },
-                    { key: "cpu", title: qsTr("CPU"), width: 80, descending: true },
-                    { key: "memory", title: qsTr("Memory"), width: 100, descending: true }
+                    { key: "cpu", title: qsTr("CPU"), width: 100, descending: true },
+                    { key: "memory", title: qsTr("Memory"), width: 120, descending: true }
                 ]
                 delegate: Label {
                     required property var modelData
@@ -200,8 +272,11 @@ Item {
                 required property string command
                 required property real cpu
                 required property real memory
+                required property real memoryShare
+                required property int cpuLevel
+                required property int memoryLevel
                 width: ListView.view.width
-                height: 30
+                height: 34
                 radius: Math.min(4, theme.radius)
                 color: ListView.isCurrentItem ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.22)
                        : index % 2 === 0 ? table.panel : "transparent"
@@ -259,18 +334,22 @@ Item {
                         color: table.muted
                         font.features: { "tnum": 1 }
                     }
-                    Label {
-                        Layout.preferredWidth: 80
-                        horizontalAlignment: Text.AlignRight
-                        text: table.percent(processRow.cpu, translator.language)
-                        font.bold: processRow.cpu >= 1
-                        font.features: { "tnum": 1 }
-                    }
-                    Label {
+                    // Half the machine fills the CPU pill; a fifth of the
+                    // memory fills the memory one, as anything past that is
+                    // already heavy.
+                    UsagePill {
+                        objectName: "cpuPill"
                         Layout.preferredWidth: 100
-                        horizontalAlignment: Text.AlignRight
+                        text: table.percent(processRow.cpu, translator.language)
+                        level: processRow.cpuLevel
+                        fraction: processRow.cpu / 50
+                    }
+                    UsagePill {
+                        objectName: "memoryPill"
+                        Layout.preferredWidth: 120
                         text: table.size(processRow.memory, translator.language)
-                        font.features: { "tnum": 1 }
+                        level: processRow.memoryLevel
+                        fraction: processRow.memoryShare / 20
                     }
                 }
             }

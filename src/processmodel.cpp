@@ -4,7 +4,8 @@
 
 QHash<int, QByteArray> ProcessModel::roleNames() const {
     return {{PidRole, "pid"},     {NameRole, "name"},     {UserRole, "user"},       {CommandRole, "command"},
-            {CpuRole, "cpu"},     {MemoryRole, "memory"}, {ThreadsRole, "threads"}, {StartedRole, "started"}};
+            {CpuRole, "cpu"},     {MemoryRole, "memory"}, {ThreadsRole, "threads"}, {StartedRole, "started"},
+            {MemoryShareRole, "memoryShare"}, {CpuLevelRole, "cpuLevel"}, {MemoryLevelRole, "memoryLevel"}};
 }
 
 QVariant ProcessModel::data(const QModelIndex &index, int role) const {
@@ -20,6 +21,9 @@ QVariant ProcessModel::data(const QModelIndex &index, int role) const {
     case MemoryRole: return r.memory;
     case ThreadsRole: return r.threads;
     case StartedRole: return double(r.started);
+    case MemoryShareRole: return m_memoryTotal > 0 ? 100.0 * r.memory / m_memoryTotal : -1.0;
+    case CpuLevelRole: return cpuLevel(r.cpu);
+    case MemoryLevelRole: return m_memoryTotal > 0 ? memoryLevel(100.0 * r.memory / m_memoryTotal) : 0;
     }
     return {};
 }

@@ -610,6 +610,41 @@ private slots:
         QCOMPARE(Processes::end(roots.proc, editorPid, 12345, false), R::Gone);
     }
 
+    void processModelRatesUsage() {
+        // Light in green, moderate in yellow, heavy in red, at the edges.
+        QCOMPARE(ProcessModel::cpuLevel(4.9), 0);
+        QCOMPARE(ProcessModel::cpuLevel(5), 1);
+        QCOMPARE(ProcessModel::cpuLevel(25), 2);
+        QCOMPARE(ProcessModel::memoryLevel(1.9), 0);
+        QCOMPARE(ProcessModel::memoryLevel(2), 1);
+        QCOMPARE(ProcessModel::memoryLevel(10), 2);
+
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/meminfo", "MemTotal:        1000000 kB\nMemFree:          500000 kB\n"));
+        QCOMPARE(Processes::memoryTotal(dir.path()), 1024e6);
+        QCOMPARE(Processes::memoryTotal(dir.path() + "/missing"), 0.0);
+
+        ProcessModel model;
+        auto process = [](int pid, double cpu, double memory) {
+            return QVariantMap{{"pid", pid}, {"name", "p"},      {"user", "ada"}, {"command", "/bin/p"},
+                               {"cpu", cpu}, {"memory", memory}, {"threads", 1},  {"started", pid}};
+        };
+        // Without the installed memory, a share can't be told.
+        model.update({process(1, 30, 512e6)});
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryShareRole).toDouble(), -1.0);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryLevelRole).toInt(), 0);
+
+        model.setMemoryTotal(1024e6);
+        model.update({process(1, 30, 512e6), process(2, 6, 51.2e6), process(3, 0.1, 1e6)});
+        QCOMPARE(model.index(0).data(ProcessModel::CpuLevelRole).toInt(), 2);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryShareRole).toDouble(), 50.0);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryLevelRole).toInt(), 2);
+        QCOMPARE(model.index(1).data(ProcessModel::CpuLevelRole).toInt(), 1);
+        QCOMPARE(model.index(1).data(ProcessModel::MemoryLevelRole).toInt(), 1);
+        QCOMPARE(model.index(2).data(ProcessModel::CpuLevelRole).toInt(), 0);
+        QCOMPARE(model.index(2).data(ProcessModel::MemoryLevelRole).toInt(), 0);
+    }
+
     void processModelFiltersAndSorts() {
         ProcessModel model;
         auto process = [](int pid, const QString &name, const QString &user, double cpu, double memory) {
@@ -936,6 +971,8 @@ private slots:
         auto *processList = item(window->contentItem(), "processList");
         QVERIFY(processList);
         QTRY_COMPARE(processList->property("count").toInt(), 1);
+        QTRY_COMPARE(countItems(window->contentItem(), "cpuPill"), 1);
+        QCOMPARE(countItems(window->contentItem(), "memoryPill"), 1);
         auto *processCount = item(window->contentItem(), "processCount");
         QCOMPARE(processCount->property("text").toString(), QString("1 process"));
         QTest::keyClick(window, 'M');

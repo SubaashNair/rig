@@ -5,6 +5,7 @@
 #include <QTimer>
 
 Backend::Backend(HardwareRoots roots, QObject *parent) : QObject(parent), m_proc(roots.proc) {
+    m_processes.setMemoryTotal(Processes::memoryTotal(m_proc));
     m_sampler = new Sampler(std::move(roots));
     m_sampler->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_sampler, &QObject::deleteLater);

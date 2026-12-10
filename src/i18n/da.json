@@ -60,6 +60,7 @@
   "Graphics": "Grafik",
   "Graphs": "Grafer",
   "Health": "Tilstand",
+  "Heavy": "Tung",
   "High": "Høj",
   "ID": "ID",
   "In the background, every %1 seconds": "I baggrunden, hvert %1. sekund",
@@ -73,6 +74,7 @@
     "one": "Seneste %Ln minut",
     "other": "Seneste %Ln minutter"
   },
+  "Light": "Let",
   "Live, every second": "Live, hvert sekund",
   "Load": "Belastning",
   "Low": "Lav",
@@ -83,6 +85,7 @@
   "Memory clock": "Hukommelsestakt",
   "Microcode": "Mikrokode",
   "Model": "Model",
+  "Moderate": "Moderat",
   "Motherboard": "Bundkort",
   "Name": "Navn",
   "Network: %1": "Netværk: %1",

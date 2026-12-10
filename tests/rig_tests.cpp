@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cmath>
 #include <unistd.h>
 
 #include "backend.h"
@@ -22,6 +23,7 @@
 #include "processes.h"
 #include "processmodel.h"
 #include "sensormodel.h"
+#include "sensorsection.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -48,6 +50,14 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
             return found;
     }
     return nullptr;
+}
+
+// How many items under this one have the name, as Repeater makes them.
+int countItems(QQuickItem *from, const QString &name) {
+    int n = 0;
+    for (auto *child : from->childItems())
+        n += (child->objectName() == name) + countItems(child, name);
+    return n;
 }
 
 // A hyprctl that answers with response.json beside it and counts its calls.
@@ -385,6 +395,11 @@ private slots:
         QCOMPARE(cardValue(card(summary, "Graphics"), "Model"), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
         QCOMPARE(cardValue(card(summary, "Graphics"), "Power state"), QString("Asleep"));
         QCOMPARE(cardValue(card(summary, "Operating system"), "Distribution"), QString("Example Linux"));
+        // Each card names its part and leads with what the part is.
+        QCOMPARE(card(summary, "Graphics").value("kind").toString(), QString("gpu"));
+        QCOMPARE(card(summary, "Graphics").value("headline").toString(), QString("NVIDIA GeForce GTX 1050 Ti Mobile"));
+        QCOMPARE(card(summary, "Graphics").value("headlineLabel").toString(), QString("Model"));
+        QCOMPARE(card(summary, "Operating system").value("kind").toString(), QString("os"));
     }
 
     void sensorModelKeepsLowestHighestAndAverage() {
@@ -415,6 +430,51 @@ private slots:
         QCOMPARE(model.data(model.index(0), SensorModel::MaximumRole).toDouble(), 65.0);
         model.update(temp(55));
         QCOMPARE(model.data(model.index(0), SensorModel::AverageRole).toDouble(), 60.0);
+    }
+
+    void sensorSectionsSplitTheSensorsByPart() {
+        SensorModel model;
+        auto sample = [](double core, double load) {
+            return QVariantList{
+                QVariantMap{{"key", "cpu/usage"}, {"section", "Processor"}, {"label", "Total usage"},
+                            {"value", load}, {"unit", "%"}, {"decimals", 1}},
+                QVariantMap{{"key", "hwmon:hwmon1/temp1"}, {"section", "Processor"}, {"label", "Core 0"},
+                            {"value", core}, {"unit", "°C"}, {"decimals", 1}},
+                QVariantMap{{"key", "hwmon:hwmon4/temp1"}, {"section", "Drive"}, {"label", "Composite"},
+                            {"value", 40.0}, {"unit", "°C"}, {"decimals", 1}},
+                QVariantMap{{"key", "disk:sda/read"}, {"section", "Drive"}, {"label", "Read"},
+                            {"value", 1.5}, {"unit", "MB/s"}, {"decimals", 2}},
+                QVariantMap{{"key", "mem/load"}, {"section", "Memory"}, {"label", "Load"},
+                            {"value", 30.0}, {"unit", "%"}, {"decimals", 1}}};
+        };
+        model.update(sample(60, 10));
+
+        // The sections in order, each with the part it reads; a drive is a
+        // drive even though its temperature comes first, from hwmon.
+        const QVariantList sections = model.sections();
+        QCOMPARE(sections.size(), 3);
+        QCOMPARE(sections[0].toMap().value("kind").toString(), QString("cpu"));
+        QCOMPARE(sections[1].toMap().value("title").toString(), QString("Drive"));
+        QCOMPARE(sections[1].toMap().value("kind").toString(), QString("disk"));
+        QCOMPARE(sections[2].toMap().value("kind").toString(), QString("mem"));
+
+        SensorSection processor;
+        processor.setSource(&model);
+        processor.setSection("Processor");
+        QCOMPARE(processor.count(), 2);
+        QCOMPARE(processor.hottest(), 60.0);
+
+        // A new sample updates the section in place.
+        model.update(sample(75, 20));
+        QCOMPARE(processor.count(), 2);
+        QCOMPARE(processor.hottest(), 75.0);
+        QCOMPARE(processor.index(0, 0).data(SensorModel::CurrentRole).toDouble(), 20.0);
+
+        SensorSection memory;
+        memory.setSource(&model);
+        memory.setSection("Memory");
+        QCOMPARE(memory.count(), 1);
+        QVERIFY(std::isnan(memory.hottest()));
     }
 
     void sensorModelKeepsHalfAnHourOfHistory() {
@@ -550,6 +610,41 @@ private slots:
         QCOMPARE(Processes::end(roots.proc, editorPid, 12345, false), R::Gone);
     }
 
+    void processModelRatesUsage() {
+        // Light in green, moderate in yellow, heavy in red, at the edges.
+        QCOMPARE(ProcessModel::cpuLevel(4.9), 0);
+        QCOMPARE(ProcessModel::cpuLevel(5), 1);
+        QCOMPARE(ProcessModel::cpuLevel(25), 2);
+        QCOMPARE(ProcessModel::memoryLevel(1.9), 0);
+        QCOMPARE(ProcessModel::memoryLevel(2), 1);
+        QCOMPARE(ProcessModel::memoryLevel(10), 2);
+
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/meminfo", "MemTotal:        1000000 kB\nMemFree:          500000 kB\n"));
+        QCOMPARE(Processes::memoryTotal(dir.path()), 1024e6);
+        QCOMPARE(Processes::memoryTotal(dir.path() + "/missing"), 0.0);
+
+        ProcessModel model;
+        auto process = [](int pid, double cpu, double memory) {
+            return QVariantMap{{"pid", pid}, {"name", "p"},      {"user", "ada"}, {"command", "/bin/p"},
+                               {"cpu", cpu}, {"memory", memory}, {"threads", 1},  {"started", pid}};
+        };
+        // Without the installed memory, a share can't be told.
+        model.update({process(1, 30, 512e6)});
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryShareRole).toDouble(), -1.0);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryLevelRole).toInt(), 0);
+
+        model.setMemoryTotal(1024e6);
+        model.update({process(1, 30, 512e6), process(2, 6, 51.2e6), process(3, 0.1, 1e6)});
+        QCOMPARE(model.index(0).data(ProcessModel::CpuLevelRole).toInt(), 2);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryShareRole).toDouble(), 50.0);
+        QCOMPARE(model.index(0).data(ProcessModel::MemoryLevelRole).toInt(), 2);
+        QCOMPARE(model.index(1).data(ProcessModel::CpuLevelRole).toInt(), 1);
+        QCOMPARE(model.index(1).data(ProcessModel::MemoryLevelRole).toInt(), 1);
+        QCOMPARE(model.index(2).data(ProcessModel::CpuLevelRole).toInt(), 0);
+        QCOMPARE(model.index(2).data(ProcessModel::MemoryLevelRole).toInt(), 0);
+    }
+
     void processModelFiltersAndSorts() {
         ProcessModel model;
         auto process = [](int pid, const QString &name, const QString &user, double cpu, double memory) {
@@ -581,6 +676,133 @@ private slots:
         QCOMPARE(model.count(), 3);
         QCOMPARE(model.rowOf(99), -1);
         QVERIFY(model.get(7).isEmpty());
+    }
+
+    void processesArePlacedByTheirUnit() {
+        auto place = [](const QString &cgroup, uint uid = 1000) {
+            const Processes::Placement p = Processes::place(cgroup, uid);
+            return p.category + "|" + p.unit;
+        };
+        const QString user = "/user.slice/user-1000.slice/user@1000.service/";
+        // Apps the launcher started, by their app ID, whatever the scope's
+        // random part or the desktop that launched them.
+        QCOMPARE(place(user + "app.slice/app-com.google.Chrome-2019.scope"), QString("apps|com.google.Chrome"));
+        QCOMPARE(place(user + "app.slice/app-graphical.slice/app-Hyprland-org.gnome.Papers@5f2a9c1d.scope"),
+                 QString("apps|org.gnome.Papers"));
+        QCOMPARE(place(user + "app.slice/app-Hyprland-firefox-78e53a94.service"), QString("apps|firefox"));
+        // What runs in a terminal is the user's command-line work.
+        QCOMPARE(place(user + "app.slice/app-ghostty-surface-transient-21106.scope"),
+                 QString("terminals|ghostty-surface-transient"));
+        QCOMPARE(place(user + "app.slice/app-Hyprland-xdg\\x2dterminal\\x2dexec-ec04b1e9.scope"),
+                 QString("terminals|xdg-terminal-exec"));
+        // Omarchy's helpers belong to the desktop, unescaped.
+        QCOMPARE(place(user + "app.slice/app-graphical.slice/app-Hyprland-omarchy\\x2ddrive\\x2dautomount-546b7068.scope"),
+                 QString("desktop|omarchy-drive-automount"));
+        // The user's own services run in the background, by name.
+        QCOMPARE(place(user + "app.slice/superwhisper.service"), QString("background|superwhisper"));
+        QCOMPARE(place(user + "session.slice/wayland-wm@hyprland.desktop.service"), QString("desktop|"));
+        QCOMPARE(place("/user.slice/user-1000.slice/session-2.scope", 0), QString("desktop|"));
+        QCOMPARE(place(user + "init.scope"), QString("desktop|"));
+        // The machine's services, by their unit.
+        QCOMPARE(place("/system.slice/NetworkManager.service", 0), QString("system|NetworkManager"));
+        QCOMPARE(place("/system.slice/system-getty.slice/getty@tty1.service", 0), QString("system|getty"));
+        QCOMPARE(place("/system.slice/systemd-udevd.service/udev", 0), QString("system|systemd-udevd"));
+        QCOMPARE(place("/init.scope", 0), QString("system|"));
+        QCOMPARE(place("/", 0), QString("system|"));
+        // Without systemd, by who runs it.
+        QCOMPARE(place("", 0), QString("system|"));
+        QCOMPARE(place("", 1000), QString("apps|"));
+    }
+
+    void processesAreGroupedByAppAndService() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        const QString editor = roots.proc + "/" + QString::number(editorPid);
+        QVERIFY(write(editor + "/cgroup",
+                      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-Hyprland-org.example.Editor@1a2b3c4d.scope\n"));
+        QVERIFY(QDir(dir.path()).mkpath("applications"));
+        QVERIFY(write(dir.path() + "/applications/org.example.Editor.desktop",
+                      "[Desktop Entry]\nType=Application\nName=Example Editor\nExec=editor\n\n[Desktop Action new]\nName=New\n"));
+
+        Processes processes(roots.proc);
+        processes.setApplicationDirs({dir.path() + "/missing", dir.path() + "/applications"});
+        QVariantMap sampled = processes.sample(0).first().toMap();
+        QCOMPARE(sampled.value("category").toString(), QString("apps"));
+        QCOMPARE(sampled.value("group").toString(), QString("Example Editor"));
+
+        // Without a desktop entry, an app goes by the program's name; a
+        // service by its unit.
+        processes.setApplicationDirs({});
+        QCOMPARE(processes.sample(1).first().toMap().value("group").toString(), QString("editor"));
+        QVERIFY(write(editor + "/cgroup", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/notes-sync.service\n"));
+        sampled = processes.sample(2).first().toMap();
+        QCOMPARE(sampled.value("category").toString(), QString("background"));
+        QCOMPARE(sampled.value("group").toString(), QString("notes-sync"));
+    }
+
+    void processModelSummarizesAndNarrowsByCategory() {
+        ProcessModel model;
+        model.setMemoryTotal(1000e6);
+        auto process = [](int pid, const QString &category, const QString &group, double cpu, double memory) {
+            return QVariantMap{{"pid", pid},   {"name", group},       {"user", "ada"},  {"command", "/bin/" + group},
+                               {"cpu", cpu},   {"memory", memory},    {"threads", 1},   {"started", pid},
+                               {"category", category}, {"group", group}};
+        };
+        model.update({process(1, "apps", "Browser", 20, 300e6), process(2, "apps", "Browser", 10, 200e6),
+                      process(3, "apps", "Editor", 1, 50e6), process(4, "system", "NetworkManager", 0, 20e6),
+                      process(5, "terminals", "bash", 0, 10e6), process(6, "terminals", "node", 6, 20e6),
+                      process(7, "apps", "Chat", 0, 100e6), process(8, "apps", "Music", 0, 1e6)});
+
+        // Every category in a fixed order, the empty ones too.
+        const QVariantList categories = model.categories();
+        QStringList keys;
+        for (const QVariant &c : categories)
+            keys << c.toMap().value("key").toString();
+        QCOMPARE(keys, QStringList({"apps", "terminals", "background", "desktop", "system"}));
+
+        const QVariantMap apps = categories[0].toMap();
+        QCOMPARE(apps.value("count").toInt(), 5);
+        QCOMPARE(apps.value("cpu").toDouble(), 31.0);
+        QCOMPARE(apps.value("memory").toDouble(), 651e6);
+        QCOMPARE(apps.value("share").toDouble(), 651.0 / 701.0);
+        QCOMPARE(apps.value("cpuLevel").toInt(), 2);
+        QCOMPARE(apps.value("memoryLevel").toInt(), 2);
+        // Its three biggest, by memory.
+        const QVariantList top = apps.value("groups").toList();
+        QCOMPARE(top.size(), 3);
+        QCOMPARE(top[0].toMap().value("name").toString(), QString("Browser"));
+        QCOMPARE(top[0].toMap().value("count").toInt(), 2);
+        QCOMPARE(top[0].toMap().value("memory").toDouble(), 500e6);
+        QCOMPARE(top[1].toMap().value("name").toString(), QString("Chat"));
+        QCOMPARE(top[2].toMap().value("name").toString(), QString("Editor"));
+        QCOMPARE(categories[2].toMap().value("count").toInt(), 0);
+        QCOMPARE(categories[2].toMap().value("share").toDouble(), 0.0);
+
+        // Narrowed to a category, then to a group in it.
+        QSignalSpy categorySpy(&model, &ProcessModel::categoryChanged);
+        QSignalSpy groupSpy(&model, &ProcessModel::groupChanged);
+        model.setCategory("terminals");
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.get(0).value("name").toString(), QString("node"));
+        model.narrow("apps", "Browser");
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.group(), QString("Browser"));
+        // The text filter works within it, and the summary still covers everything.
+        model.setFilter("2");
+        QCOMPARE(model.count(), 1);
+        model.setFilter("");
+        QCOMPARE(model.categories(), categories);
+        // A new category drops the old one's group.
+        model.setCategory("system");
+        QCOMPARE(model.group(), QString());
+        QCOMPARE(model.count(), 1);
+        model.setCategory("");
+        QCOMPARE(model.count(), 8);
+        QCOMPARE(categorySpy.count(), 4);
+        QCOMPARE(groupSpy.count(), 2);
+        // A group can't stand without its category.
+        model.setGroup("Browser");
+        QCOMPARE(model.group(), QString());
     }
 
     void smallRatesReadInKilobytes() {
@@ -823,10 +1045,11 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // The sensors table fills from the worker thread.
-        auto *list = item(window->contentItem(), "sensorList");
-        QVERIFY(list);
-        QTRY_VERIFY(list->property("count").toInt() > 5);
+        // The sensors fill from the worker thread, a card per part.
+        QVERIFY(item(window->contentItem(), "sensorView"));
+        QTRY_VERIFY(backend.sensors()->count() > 5);
+        QTRY_VERIFY(backend.sensors()->sections().size() > 1);
+        QTRY_COMPARE(countItems(window->contentItem(), "sensorCard"), int(backend.sensors()->sections().size()));
         QTRY_COMPARE(backend.summary().size(), 6);
 
         QCOMPARE(window->property("mode").toInt(), 1);
@@ -856,6 +1079,9 @@ private slots:
         QCOMPARE(window->property("mode").toInt(), 2);
         // Three temperatures, the drive's reads and writes, the card's traffic.
         QTRY_COMPARE(backend.sensors()->graphed().size(), 7);
+        QTRY_COMPARE(countItems(window->contentItem(), "graphCard"), 7);
+        QCOMPARE(countItems(window->contentItem(), "ringGauge"), 7);
+        QCOMPARE(countItems(window->contentItem(), "summaryCard"), 6);
         auto *span = item(window->contentItem(), "spanLabel");
         QVERIFY(span);
         QCOMPARE(span->property("text").toString(), QString("Last 5 minutes"));
@@ -872,6 +1098,8 @@ private slots:
         auto *processList = item(window->contentItem(), "processList");
         QVERIFY(processList);
         QTRY_COMPARE(processList->property("count").toInt(), 1);
+        QTRY_COMPARE(countItems(window->contentItem(), "cpuPill"), 1);
+        QCOMPARE(countItems(window->contentItem(), "memoryPill"), 1);
         auto *processCount = item(window->contentItem(), "processCount");
         QCOMPARE(processCount->property("text").toString(), QString("1 process"));
         QTest::keyClick(window, 'M');
@@ -902,6 +1130,54 @@ private slots:
         QTRY_VERIFY(!endDialog->property("visible").toBool());
         QCOMPARE(item(window->contentItem(), "processMessage")->property("text").toString(), QString());
 
+        // A card per kind of process running: the editor, an app. Clicking
+        // the card narrows the table to it, and its app to that app alone.
+        ProcessModel *model = backend.processes();
+        auto *apps = item(window->contentItem(), "category_apps");
+        QVERIFY(apps);
+        QTRY_VERIFY(apps->isVisible());
+        QVERIFY(!item(window->contentItem(), "category_system")->isVisible());
+        auto click = [window](QQuickItem *target) {
+            QTest::mouseClick(window, Qt::LeftButton, {},
+                              target->mapToScene(QPointF(target->width() / 2, target->height() - 4)).toPoint());
+        };
+        auto *chip = item(window->contentItem(), "narrowChip");
+        QVERIFY(!chip->isVisible());
+        click(apps);
+        QCOMPARE(model->category(), QString("apps"));
+        QVERIFY(chip->isVisible());
+        QCOMPARE(processCount->property("text").toString(), QString("1 of 1 shown"));
+        // With the shortcuts open, Escape closes them and leaves the kind picked.
+        auto *shortcuts = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(shortcuts->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!shortcuts->property("visible").toBool());
+        QCOMPARE(model->category(), QString("apps"));
+        auto *editorGroup = item(apps, "categoryGroup");
+        QVERIFY(editorGroup);
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          editorGroup->mapToScene(QPointF(editorGroup->width() / 2, editorGroup->height() / 2)).toPoint());
+        QCOMPARE(model->group(), QString("editor"));
+        QCOMPARE(model->category(), QString("apps"));
+        // Escape steps back out, a level at a time.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(model->group(), QString());
+        QCOMPARE(model->category(), QString("apps"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(model->category(), QString());
+        QVERIFY(!chip->isVisible());
+
+        // The selected process can be ended with the mouse too.
+        auto *endButton = item(window->contentItem(), "endSelectedButton");
+        QVERIFY(endButton);
+        QTRY_VERIFY(endButton->isVisible());
+        QCOMPARE(endButton->property("text").toString(), QString("End editor…"));
+        click(endButton);
+        QTRY_VERIFY(endDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!endDialog->property("visible").toBool());
+
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->property("mode").toInt(), 0);
         QVERIFY(!backend.processesShown());
@@ -918,6 +1194,86 @@ private slots:
         QTRY_VERIFY(!help->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    // The README's picture of the Processes tab, of a made-up machine in the
+    // default palette, so it shows nobody's own processes or theme:
+    // RIG_README_SCREENSHOT=docs/processes.png build/rig_tests readmeScreenshotOfTheProcesses
+    void readmeScreenshotOfTheProcesses() {
+        const QString out = qEnvironmentVariable("RIG_README_SCREENSHOT");
+        if (out.isEmpty())
+            QSKIP("Set RIG_README_SCREENSHOT to the file to write");
+
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QTemporaryDir machine;
+        Backend backend(fakeMachine(machine.path()));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1080, 720);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // On the tab, then the sampler stops reading the fake machine's
+        // processes, so these stay as they are.
+        QTest::keyClick(window, '4');
+        QTRY_VERIFY(backend.processes()->total() > 0);
+        backend.setProcessesShown(false);
+
+        const double mib = 1048576;
+        auto p = [](int pid, const QString &name, const QString &user, const QString &command, double cpu,
+                    double memory, const QString &category, const QString &group) {
+            return QVariantMap{{"pid", pid},         {"name", name},     {"user", user},
+                               {"command", command}, {"cpu", cpu},       {"memory", memory},
+                               {"threads", 4},       {"started", pid},   {"category", category},
+                               {"group", group.isEmpty() ? name : group}};
+        };
+        ProcessModel *model = backend.processes();
+        model->setMemoryTotal(16384 * mib);
+        model->update({
+            p(4210, "firefox", "ada", "/usr/lib/firefox/firefox", 6.4, 1180 * mib, "apps", "Firefox"),
+            p(4388, "Isolated Web Co", "ada", "/usr/lib/firefox/firefox -contentproc -isForBrowser", 3.1, 642 * mib, "apps", "Firefox"),
+            p(4401, "Isolated Web Co", "ada", "/usr/lib/firefox/firefox -contentproc -isForBrowser", 0.4, 318 * mib, "apps", "Firefox"),
+            p(4467, "RDD Process", "ada", "/usr/lib/firefox/firefox -contentproc -parentBuildID", 0.2, 96 * mib, "apps", "Firefox"),
+            p(5120, "obsidian", "ada", "/usr/lib/electron/electron /usr/lib/obsidian/app.asar", 0.6, 412 * mib, "apps", "Obsidian"),
+            p(5161, "obsidian", "ada", "/usr/lib/electron/electron --type=renderer", 0.3, 208 * mib, "apps", "Obsidian"),
+            p(5630, "spotify", "ada", "/opt/spotify/spotify", 1.2, 344 * mib, "apps", "Spotify"),
+            p(6012, "cargo", "ada", "cargo build --release", 1.8, 210 * mib, "terminals", ""),
+            p(6044, "rustc", "ada", "rustc --crate-name tracker --edition=2021 src/main.rs", 38.6, 1540 * mib, "terminals", ""),
+            p(6051, "rustc", "ada", "rustc --crate-name serde_json --edition=2021", 12.2, 486 * mib, "terminals", ""),
+            p(5902, "nvim", "ada", "nvim src/main.rs", 0.3, 88 * mib, "terminals", ""),
+            p(5871, "zsh", "ada", "-zsh", 0, 9 * mib, "terminals", ""),
+            p(5874, "zsh", "ada", "-zsh", 0, 8 * mib, "terminals", ""),
+            p(2210, "syncthing", "ada", "/usr/bin/syncthing serve --no-browser", 0.8, 132 * mib, "background", "syncthing"),
+            p(2266, "gnome-keyring-d", "ada", "/usr/bin/gnome-keyring-daemon --foreground", 0, 14 * mib, "background", "gnome-keyring-daemon"),
+            p(1304, "Hyprland", "ada", "Hyprland", 2.4, 236 * mib, "desktop", ""),
+            p(1411, "quickshell", "ada", "quickshell -p /usr/share/omarchy/shell", 0.9, 318 * mib, "desktop", ""),
+            p(1116, "pipewire", "ada", "/usr/bin/pipewire", 0.4, 18 * mib, "desktop", ""),
+            p(1118, "wireplumber", "ada", "/usr/bin/wireplumber", 0.1, 26 * mib, "desktop", ""),
+            p(1460, "xdg-desktop-por", "ada", "/usr/lib/xdg-desktop-portal", 0, 22 * mib, "desktop", ""),
+            p(1, "systemd", "root", "/sbin/init", 0, 14 * mib, "system", ""),
+            p(402, "systemd-journal", "root", "/usr/lib/systemd/systemd-journald", 0.1, 38 * mib, "system", "systemd-journald"),
+            p(688, "NetworkManager", "root", "/usr/bin/NetworkManager --no-daemon", 0.1, 21 * mib, "system", "NetworkManager"),
+            p(702, "bluetoothd", "root", "/usr/lib/bluetooth/bluetoothd", 0, 7 * mib, "system", "bluetooth"),
+            p(731, "systemd-logind", "root", "/usr/lib/systemd/systemd-logind", 0, 9 * mib, "system", "systemd-logind"),
+        });
+        // The rings fill, then settle.
+        QTest::qWait(1200);
+
+        const QImage shot = window->grabWindow();
+        QVERIFY(!shot.isNull());
+        QVERIFY2(shot.save(out), qPrintable(out));
         QCoreApplication::removeTranslator(&translator);
     }
 };

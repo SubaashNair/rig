@@ -22,6 +22,11 @@ class HistoryGraph : public QQuickPaintedItem {
     Q_PROPERTY(QColor hotColor MEMBER m_hotColor WRITE setHotColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor gridColor MEMBER m_gridColor WRITE setGridColor NOTIFY colorsChanged)
     Q_PROPERTY(QColor textColor MEMBER m_textColor WRITE setTextColor NOTIFY colorsChanged)
+    // Drawn as columns of square cells, without scale or grid, for a graph
+    // that sits behind something else and is read at a glance.
+    Q_PROPERTY(bool pixelated READ pixelated WRITE setPixelated NOTIFY styleChanged)
+    // The side of one cell, gap included, in pixels.
+    Q_PROPERTY(int cell READ cell WRITE setCell NOTIFY styleChanged)
     // What the visible stretch of the line holds.
     Q_PROPERTY(bool hasData READ hasData NOTIFY statsChanged)
     Q_PROPERTY(double current READ current NOTIFY statsChanged)
@@ -43,6 +48,10 @@ public:
     void setHotColor(const QColor &c) { setColor(m_hotColor, c); }
     void setGridColor(const QColor &c) { setColor(m_gridColor, c); }
     void setTextColor(const QColor &c) { setColor(m_textColor, c); }
+    bool pixelated() const { return m_pixelated; }
+    void setPixelated(bool pixelated);
+    int cell() const { return m_cell; }
+    void setCell(int cell);
 
     bool hasData() const { return m_hasData; }
     double current() const { return m_current; }
@@ -63,11 +72,13 @@ signals:
     void spanChanged();
     void unitChanged();
     void colorsChanged();
+    void styleChanged();
     void statsChanged();
 
 private:
     void setColor(QColor &member, const QColor &c);
     void refresh();
+    void paintCells(QPainter *painter, const QList<QPointF> &points, double lo, double hi);
     // The points in view, with the one just before it so the line enters
     // from the left edge.
     QList<QPointF> visible() const;
@@ -80,6 +91,8 @@ private:
     QColor m_hotColor = QColor("#f7768e");
     QColor m_gridColor = QColor("#3a3a40");
     QColor m_textColor = QColor("#5c5c66");
+    bool m_pixelated = false;
+    int m_cell = 8;
     bool m_hasData = false;
     double m_current = 0, m_lowest = 0, m_highest = 0;
 };

@@ -1,5 +1,7 @@
 #include "historygraph.h"
 
+#include "sensorsection.h"
+
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QLocale>
@@ -9,7 +11,10 @@
 
 #include <cmath>
 
-void registerQmlTypes() { qmlRegisterType<HistoryGraph>("Rig", 1, 0, "HistoryGraph"); }
+void registerQmlTypes() {
+    qmlRegisterType<HistoryGraph>("Rig", 1, 0, "HistoryGraph");
+    qmlRegisterType<SensorSection>("Rig", 1, 0, "SensorSection");
+}
 
 HistoryGraph::HistoryGraph(QQuickItem *parent) : QQuickPaintedItem(parent) { setAntialiasing(true); }
 
@@ -47,6 +52,23 @@ void HistoryGraph::setUnit(const QString &unit) {
         return;
     m_unit = unit;
     emit unitChanged();
+    update();
+}
+
+void HistoryGraph::setPixelated(bool pixelated) {
+    if (m_pixelated == pixelated)
+        return;
+    m_pixelated = pixelated;
+    emit styleChanged();
+    update();
+}
+
+void HistoryGraph::setCell(int cell) {
+    cell = qMax(3, cell);
+    if (m_cell == cell)
+        return;
+    m_cell = cell;
+    emit styleChanged();
     update();
 }
 
@@ -130,6 +152,10 @@ void HistoryGraph::paint(QPainter *painter) {
         step = top / magnitude <= 2 ? magnitude / 2 : top / magnitude <= 5 ? magnitude : magnitude * 2;
         hi = std::ceil(top / step) * step;
     }
+    if (m_pixelated) {
+        paintCells(painter, points, lo, hi);
+        return;
+    }
     // One unit down the whole scale: KB/s while the top is under 1 MB/s.
     const bool kilobytes = !degrees && hi < 0.9995;
     const double shownStep = kilobytes ? step * 1000 : step;
@@ -212,4 +238,62 @@ void HistoryGraph::paint(QPainter *painter) {
     painter->setBrush(m_lineColor);
     painter->drawEllipse(at(points.last()), 3, 3);
     painter->restore();
+}
+
+void HistoryGraph::paintCells(QPainter *painter, const QList<QPointF> &points, double lo, double hi) {
+    const int columns = int(width()) / m_cell, rows = int(height()) / m_cell;
+    if (columns < 1 || rows < 1 || hi <= lo)
+        return;
+    // Columns are laid from the right edge, so the latest reading is always
+    // a whole column however wide the graph is.
+    const double right = width(), bottom = height();
+    const double gapPx = qMax(1, m_cell / 4);
+    const double side = m_cell - gapPx;
+    const double end = double(m_source->latest());
+    const double slice = double(m_span) * 1000 / columns;
+    const bool degrees = m_unit == "°C";
+
+    painter->setPen(Qt::NoPen);
+    qsizetype next = 0;
+    bool have = false;
+    double carried = 0, carriedAt = 0;
+    for (int c = 0; c < columns; ++c) {
+        const double from = end - double(m_span) * 1000 + c * slice, to = from + slice;
+        // The busiest reading in each column, so a short spike still shows.
+        bool any = false;
+        double value = 0;
+        while (next < points.size() && points[next].x() <= to) {
+            if (points[next].x() > from || next == points.size() - 1) {
+                value = any ? qMax(value, points[next].y()) : points[next].y();
+                any = true;
+            }
+            carried = points[next].y();
+            carriedAt = points[next].x();
+            have = true;
+            ++next;
+        }
+        // A column between two readings keeps the last one, unless the
+        // readings stopped there for a while.
+        if (!any && have && to - carriedAt < gap && to <= end + 1) {
+            value = carried;
+            any = true;
+        }
+        if (!any)
+            continue;
+        const double fraction = qBound(0.0, (value - lo) / (hi - lo), 1.0);
+        const int filled = qMax(1, int(std::ceil(fraction * rows)));
+        const double x = right - (columns - c) * m_cell + gapPx / 2;
+        const bool latest = c == columns - 1;
+        for (int r = 0; r < filled; ++r) {
+            // Cells grow brighter toward the top of each column, and the
+            // part of a temperature column above the warning line is hot.
+            const double level = lo + (r + 1.0) / rows * (hi - lo);
+            QColor color = degrees && level > hot ? m_hotColor : m_lineColor;
+            const double rise = rows > 1 ? double(r) / (rows - 1) : 1;
+            color.setAlphaF(latest ? 1.0 : r == filled - 1 ? 0.9 : 0.25 + 0.4 * rise);
+            const double y = bottom - (r + 1) * m_cell + gapPx / 2;
+            painter->setBrush(color);
+            painter->drawRoundedRect(QRectF(x, y, side, side), side / 5, side / 5);
+        }
+    }
 }

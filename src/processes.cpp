@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
+#include <QStandardPaths>
 
 #include <cerrno>
 #include <csignal>
@@ -40,7 +42,126 @@ int threadCount(const QString &proc) {
     return qMax(1, n);
 }
 
+// systemd writes a unit name's dashes and other characters as \xHH.
+QString unescapeUnit(const QString &unit) {
+    QString out;
+    for (qsizetype i = 0; i < unit.size(); ++i) {
+        if (unit[i] == '\\' && i + 3 < unit.size() && unit[i + 1] == 'x') {
+            bool ok = false;
+            const int code = unit.mid(i + 2, 2).toInt(&ok, 16);
+            if (ok) {
+                out += QChar(code);
+                i += 3;
+                continue;
+            }
+        }
+        out += unit[i];
+    }
+    return out;
+}
+
+// A unit's name without its type or instance: superwhisper.service is
+// superwhisper, getty@tty1.service is getty.
+QString unitStem(const QString &unit) {
+    return unescapeUnit(unit.section('.', 0, -2).section('@', 0, 0));
+}
+
+// The cgroup v2 path of a process, or systemd's own hierarchy under v1.
+QString cgroupPath(const QByteArray &file) {
+    QString fallback;
+    for (const QByteArray &line : file.split('\n')) {
+        if (line.startsWith("0::"))
+            return QString::fromUtf8(line.mid(3));
+        if (const qsizetype at = line.indexOf(":name=systemd:"); at >= 0)
+            fallback = QString::fromUtf8(line.mid(at + 14));
+    }
+    return fallback;
+}
+
+// Terminals: what runs in one is the user's own work at the command line.
+bool isTerminal(const QString &appId) {
+    static const QStringList terminals = {"ghostty", "com.mitchellh.ghostty", "kitty", "Alacritty", "alacritty",
+                                          "foot", "footclient", "org.wezfurlong.wezterm", "wezterm",
+                                          "xdg-terminal-exec", "org.gnome.Console", "org.gnome.Ptyxis"};
+    for (const QString &t : terminals)
+        if (appId == t || appId.startsWith(t + "-"))
+            return true;
+    return false;
+}
+
 } // namespace
+
+Processes::Placement Processes::place(const QString &cgroup, uint uid) {
+    if (cgroup.isEmpty())
+        return {uid < 1000 ? "system" : "apps", {}};
+    const QStringList parts = cgroup.split('/', Qt::SkipEmptyParts);
+
+    if (const qsizetype appSlice = parts.indexOf("app.slice"); appSlice >= 0) {
+        // The unit under app.slice, past any slices it groups apps in.
+        QString unit;
+        for (qsizetype i = appSlice + 1; i < parts.size() && unit.isEmpty(); ++i)
+            if (!parts[i].endsWith(".slice"))
+                unit = parts[i];
+        if (unit.isEmpty())
+            return {"desktop", {}};
+        // A service the user enabled runs under its own name.
+        if (!unit.startsWith("app-"))
+            return {"background", unitStem(unit)};
+        // A program the launcher started runs in a unit of its own:
+        // app-[<desktop>-]<app ID>[@<random> or -<random>].scope or .service.
+        QString id = unit.mid(4).section('.', 0, -2).section('@', 0, 0);
+        static const QRegularExpression random("-([0-9a-f]{6,}|[0-9]+)$");
+        id.remove(random);
+        id = unescapeUnit(id);
+        static const QStringList desktops = {"Hyprland", "niri", "sway", "GNOME", "KDE", "river", "wayfire", "labwc"};
+        for (const QString &d : desktops)
+            if (id.startsWith(d + "-")) {
+                id = id.mid(d.size() + 1);
+                break;
+            }
+        if (isTerminal(id))
+            return {"terminals", id};
+        if (id.startsWith("omarchy"))
+            return {"desktop", id};
+        return {"apps", id};
+    }
+    if (parts.isEmpty() || parts.contains("system.slice") || parts.first() == "init.scope") {
+        for (const QString &part : parts)
+            if (part.endsWith(".service"))
+                return {"system", unitStem(part)};
+        return {"system", {}};
+    }
+    // The session's services, the login session and the user's own service
+    // manager.
+    return {"desktop", {}};
+}
+
+QString Processes::appName(const QString &appId) {
+    if (appId.isEmpty())
+        return {};
+    if (const auto it = m_appNames.constFind(appId); it != m_appNames.constEnd())
+        return *it;
+    QString name;
+    for (const QString &dir : std::as_const(m_applicationDirs)) {
+        QFile file(dir + "/" + appId + ".desktop");
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        bool entry = false;
+        for (const QByteArray &raw : file.readAll().split('\n')) {
+            const QByteArray line = raw.trimmed();
+            if (line.startsWith('['))
+                entry = line == "[Desktop Entry]";
+            else if (entry && line.startsWith("Name=")) {
+                name = QString::fromUtf8(line.mid(5)).trimmed();
+                break;
+            }
+        }
+        if (!name.isEmpty())
+            break;
+    }
+    m_appNames.insert(appId, name);
+    return name;
+}
 
 Processes::Processes(QString proc)
     : m_proc(std::move(proc)), m_ticksPerSecond(sysconf(_SC_CLK_TCK)), m_pageSize(sysconf(_SC_PAGESIZE)) {
@@ -48,6 +169,7 @@ Processes::Processes(QString proc)
         m_ticksPerSecond = 100;
     if (m_pageSize <= 0)
         m_pageSize = 4096;
+    m_applicationDirs = QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
 }
 
 QString Processes::userName(uint uid) {
@@ -104,14 +226,28 @@ QVariantList Processes::sample(qint64 msecs) {
         if (name.size() >= 15 && program.startsWith(name))
             name = program;
 
+        // Apps go by the name the launcher shows, services and Omarchy's
+        // helpers by their unit, and the rest by the program's own name.
+        const uint uid = QFileInfo(dir).ownerId();
+        const Placement placed = place(cgroupPath(readAll(dir + "/cgroup")), uid);
+        QString group;
+        if (placed.category == "apps")
+            group = appName(placed.unit);
+        else if (placed.category != "terminals")
+            group = placed.unit;
+        if (group.isEmpty())
+            group = name;
+
         out << QVariantMap{{"pid", pid},
                            {"name", name},
-                           {"user", userName(QFileInfo(dir).ownerId())},
+                           {"user", userName(uid)},
                            {"command", command.isEmpty() ? name : command},
                            {"cpu", cpu},
                            {"memory", double(f[21].toLongLong()) * double(m_pageSize)},
                            {"threads", f[17].toInt()},
-                           {"started", f[19].toLongLong()}};
+                           {"started", f[19].toLongLong()},
+                           {"category", placed.category},
+                           {"group", group}};
     }
     m_lastTicks = ticks;
     m_lastTime = msecs;
@@ -130,4 +266,11 @@ Processes::EndResult Processes::end(const QString &proc, int pid, qint64 started
     if (::kill(pid, force ? SIGKILL : SIGTERM) == 0)
         return EndResult::Ended;
     return errno == EPERM ? EndResult::NotAllowed : EndResult::Gone;
+}
+
+double Processes::memoryTotal(const QString &proc) {
+    for (const QByteArray &line : readAll(proc + "/meminfo").split('\n'))
+        if (line.startsWith("MemTotal:"))
+            return line.mid(9).trimmed().split(' ').value(0).toDouble() * 1024;
+    return 0;
 }

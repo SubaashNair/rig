@@ -1,5 +1,7 @@
 #include "sensormodel.h"
 
+#include <QRegularExpression>
+
 #include <QHash>
 #include <QLocale>
 
@@ -84,15 +86,46 @@ const QList<QPointF> *SensorModel::history(const QString &key) const {
     return &m_rows[*it].history;
 }
 
+QString SensorModel::kindOf(const QString &key) {
+    const qsizetype end = key.indexOf(QRegularExpression("[/:]"));
+    return end < 0 ? key : key.left(end);
+}
+
 void SensorModel::indexRows() {
     m_index.clear();
     QVariantList graphed;
+    QVariantList sections;
+    QString lastSection;
     for (int i = 0; i < m_rows.size(); ++i) {
         const Row &r = m_rows[i];
         m_index.insert(r.key, i);
+        if (i == 0 || r.section != lastSection) {
+            lastSection = r.section;
+            sections << QVariantMap{{"title", r.section}, {"kind", kindOf(r.key)}};
+        } else if (sections.last().toMap().value("kind") == "hwmon" && kindOf(r.key) != "hwmon") {
+            // A drive's temperature comes from hwmon, but the drive is what
+            // the section is about.
+            QVariantMap last = sections.last().toMap();
+            last["kind"] = kindOf(r.key);
+            sections.last() = last;
+        }
         if (r.hasValue && isGraphed(r.unit))
             graphed << QVariantMap{{"key", r.key},   {"section", r.section},   {"label", r.label},
                                    {"unit", r.unit}, {"decimals", r.decimals}};
+    }
+    // A graph takes its section's part, so a drive's temperature is drawn
+    // as the drive's.
+    QHash<QString, QString> kinds;
+    for (const QVariant &v : std::as_const(sections))
+        kinds.insert(v.toMap().value("title").toString(), v.toMap().value("kind").toString());
+    for (QVariant &v : graphed) {
+        QVariantMap g = v.toMap();
+        g["kind"] = kinds.value(g.value("section").toString());
+        v = g;
+    }
+    if (sections != m_sections) {
+        m_sections = sections;
+        emit sectionsChanged();
     }
     if (graphed != m_graphed) {
         m_graphed = graphed;

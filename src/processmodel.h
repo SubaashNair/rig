@@ -12,6 +12,14 @@ class ProcessModel : public QAbstractListModel {
     // cpu, memory, name, pid or user.
     Q_PROPERTY(QString sortBy READ sortBy WRITE setSortBy NOTIFY sortByChanged)
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
+    // Only the processes of one category, and in it of one group; empty for all.
+    Q_PROPERTY(QString category READ category WRITE setCategory NOTIFY categoryChanged)
+    Q_PROPERTY(QString group READ group WRITE setGroup NOTIFY groupChanged)
+    // Every category of every process, whatever is filtered, in a fixed
+    // order: { key, count, cpu, memory, share (of the processes' memory, from
+    // 0 to 1), cpuLevel, memoryLevel, groups }. `groups` are its three
+    // biggest, by memory: { name, count, cpu, memory }.
+    Q_PROPERTY(QVariantList categories READ categories NOTIFY categoriesChanged)
 
 public:
     enum Role {
@@ -28,6 +36,8 @@ public:
         // How heavy the CPU and memory use is: 0 light, 1 moderate, 2 heavy.
         CpuLevelRole,
         MemoryLevelRole,
+        CategoryRole,
+        GroupRole,
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -42,6 +52,14 @@ public:
     void setSortBy(const QString &column);
     QString filter() const { return m_filter; }
     void setFilter(const QString &filter);
+    QString category() const { return m_category; }
+    // A new category clears the group, which belonged to the old one.
+    void setCategory(const QString &category);
+    QString group() const { return m_group; }
+    void setGroup(const QString &group);
+    QVariantList categories() const { return m_categories; }
+    // Narrows to one category, or one group in it, in a single step.
+    Q_INVOKABLE void narrow(const QString &category, const QString &group = {});
 
     // The installed memory in bytes, for each process's share of it.
     void setMemoryTotal(double bytes) { m_memoryTotal = bytes; }
@@ -64,6 +82,9 @@ signals:
     void totalChanged();
     void sortByChanged();
     void filterChanged();
+    void categoryChanged();
+    void groupChanged();
+    void categoriesChanged();
     // After every rebuild, so the window can put its selection back.
     void updated();
 
@@ -74,12 +95,17 @@ private:
         double cpu = 0, memory = 0;
         int threads = 0;
         qint64 started = 0;
+        QString category, group;
     };
     void rebuild();
+    void summarize();
 
     QList<Row> m_all;
     QList<Row> m_rows;
     QString m_sortBy = "cpu";
     QString m_filter;
+    QString m_category;
+    QString m_group;
+    QVariantList m_categories;
     double m_memoryTotal = 0;
 };

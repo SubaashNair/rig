@@ -22,6 +22,13 @@ Item {
     // The process picked with the keys or the mouse, or -1 for the top row.
     property int selectedPid: -1
     property string message: ""
+    // Counts the model's rebuilds, for bindings that read it through get().
+    property int revision: 0
+
+    Connections {
+        target: table.processes
+        function onUpdated() { table.revision++ }
+    }
 
     function moveSelection(by) {
         if (list.count === 0)
@@ -126,6 +133,45 @@ Item {
         onActivated: table.end(false)
     }
 
+    // Escape steps back out: from an app to its kind, from a kind to everything.
+    Shortcut {
+        sequence: "Escape"
+        enabled: table.visible && !table.typing && table.processes.category !== ""
+        onActivated: table.processes.narrow(table.processes.group !== "" ? table.processes.category : "")
+    }
+
+    // Green, yellow and red already say how heavy use is, so the kinds of
+    // process take the theme's other colors.
+    function categoryColor(key) {
+        switch (key) {
+        case "apps": return theme.accent
+        case "terminals": return theme.colors.magenta || theme.accent
+        case "background": return theme.colors.cyan || theme.accent
+        case "desktop": return theme.colors.orange || theme.accent
+        default: return theme.colors.dark_foreground || theme.colors.muted || theme.foreground
+        }
+    }
+
+    function categoryTitle(key) {
+        switch (key) {
+        case "apps": return qsTr("Apps")
+        case "terminals": return qsTr("Terminals")
+        case "background": return qsTr("Background")
+        case "desktop": return qsTr("Desktop")
+        case "system": return qsTr("System")
+        default: return key
+        }
+    }
+
+    // The table narrowed to a kind, or one app or service in it, picked on
+    // the cards; picking it again goes back to everything.
+    function narrow(category, group) {
+        if (group === "" && processes.category === category && processes.group === "")
+            processes.narrow("")
+        else
+            processes.narrow(category, group)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: 20
@@ -154,6 +200,42 @@ Item {
                 }
                 Keys.onReturnPressed: table.forceActiveFocus()
                 Keys.onEnterPressed: table.forceActiveFocus()
+            }
+            // What the cards narrowed the table to; clicking it shows everything.
+            Rectangle {
+                id: narrowChip
+                objectName: "narrowChip"
+                readonly property color tint: table.categoryColor(table.processes.category)
+                visible: table.processes.category !== ""
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: chipRow.implicitWidth + 24
+                Layout.maximumWidth: 360
+                radius: 15
+                color: Qt.rgba(tint.r, tint.g, tint.b, chipHover.hovered ? 0.24 : 0.14)
+                border.color: Qt.rgba(tint.r, tint.g, tint.b, 0.45)
+
+                HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: table.processes.narrow("") }
+
+                RowLayout {
+                    id: chipRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 6
+                    Label {
+                        Layout.fillWidth: true
+                        text: table.categoryTitle(table.processes.category)
+                              + (table.processes.group !== "" ? " › " + table.processes.group : "")
+                        color: narrowChip.tint
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        text: "✕"
+                        color: narrowChip.tint
+                    }
+                }
             }
             Item { Layout.fillWidth: true }
             // What the colors of the CPU and memory pills mean.
@@ -186,10 +268,40 @@ Item {
             }
             Label {
                 objectName: "processCount"
-                text: table.processes.filter.trim() !== ""
+                text: table.processes.filter.trim() !== "" || table.processes.category !== ""
                       ? qsTr("%1 of %2 shown").arg(table.processes.count).arg(table.processes.total)
                       : qsTr("%Ln processes", "", table.processes.total)
                 color: table.muted
+            }
+        }
+
+        // A card per kind of process that has any running.
+        RowLayout {
+            objectName: "processCategories"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 4
+            spacing: 10
+            // A fixed list, so the cards stay put as the numbers change.
+            Repeater {
+                model: ["apps", "terminals", "background", "desktop", "system"]
+                delegate: ProcessCategoryCard {
+                    required property string modelData
+                    objectName: "category_" + modelData
+                    visible: summary.count > 0
+                    Layout.fillWidth: true
+                    // Equal widths, whatever each one holds.
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    summary: table.processes.categories.find(c => c.key === modelData)
+                             || { key: modelData, count: 0, cpu: 0, memory: 0, share: 0,
+                                  cpuLevel: 0, memoryLevel: 0, groups: [] }
+                    view: table
+                    panel: table.panel
+                    muted: table.muted
+                    category: table.processes.category
+                    group: table.processes.group
+                    onPicked: group => table.narrow(modelData, group)
+                }
             }
         }
 
@@ -358,19 +470,40 @@ Item {
                 anchors.centerIn: parent
                 visible: list.count === 0
                 text: table.processes.total === 0 ? qsTr("Reading the processes…")
-                      : qsTr("Nothing matches “%1”").arg(table.processes.filter.trim())
+                      : table.processes.filter.trim() !== "" ? qsTr("Nothing matches “%1”").arg(table.processes.filter.trim())
+                      : qsTr("None of these are running now")
                 color: table.muted
             }
         }
 
-        Label {
-            objectName: "processMessage"
+        // What happened to the last process ended, and a way to end the
+        // selected one with the mouse as well as with K or Delete.
+        RowLayout {
             Layout.fillWidth: true
-            visible: table.message !== ""
-            text: table.message
-            horizontalAlignment: Text.AlignLeft
-            wrapMode: Text.Wrap
-            color: theme.accent
+            spacing: 12
+            Label {
+                objectName: "processMessage"
+                Layout.fillWidth: true
+                text: table.message
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.Wrap
+                color: theme.accent
+            }
+            Button {
+                id: endSelected
+                objectName: "endSelectedButton"
+                // Read again after every sample, as the row may now hold another process.
+                readonly property var target: table.revision >= 0 && list.currentIndex >= 0
+                                              ? table.processes.get(list.currentIndex) : ({})
+                visible: target.pid !== undefined
+                text: qsTr("End %1…").arg(target.name || "")
+                flat: true
+                focusPolicy: Qt.NoFocus
+                Layout.maximumWidth: 320
+                Material.roundedScale: theme.radius
+                Material.foreground: theme.colors.red || theme.foreground
+                onClicked: table.askToEnd()
+            }
         }
     }
 

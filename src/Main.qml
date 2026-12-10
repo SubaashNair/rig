@@ -259,6 +259,7 @@ ApplicationWindow {
                     { keys: "/", action: qsTr("Filter the processes") },
                     { keys: "C M N P U", action: qsTr("Sort processes by CPU, memory, name, ID or user") },
                     { keys: "K", action: qsTr("End the selected process") },
+                    { keys: "Esc", action: qsTr("Step back out of a kind of process") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
                 ]

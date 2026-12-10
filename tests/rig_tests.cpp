@@ -678,6 +678,133 @@ private slots:
         QVERIFY(model.get(7).isEmpty());
     }
 
+    void processesArePlacedByTheirUnit() {
+        auto place = [](const QString &cgroup, uint uid = 1000) {
+            const Processes::Placement p = Processes::place(cgroup, uid);
+            return p.category + "|" + p.unit;
+        };
+        const QString user = "/user.slice/user-1000.slice/user@1000.service/";
+        // Apps the launcher started, by their app ID, whatever the scope's
+        // random part or the desktop that launched them.
+        QCOMPARE(place(user + "app.slice/app-com.google.Chrome-2019.scope"), QString("apps|com.google.Chrome"));
+        QCOMPARE(place(user + "app.slice/app-graphical.slice/app-Hyprland-org.gnome.Papers@5f2a9c1d.scope"),
+                 QString("apps|org.gnome.Papers"));
+        QCOMPARE(place(user + "app.slice/app-Hyprland-firefox-78e53a94.service"), QString("apps|firefox"));
+        // What runs in a terminal is the user's command-line work.
+        QCOMPARE(place(user + "app.slice/app-ghostty-surface-transient-21106.scope"),
+                 QString("terminals|ghostty-surface-transient"));
+        QCOMPARE(place(user + "app.slice/app-Hyprland-xdg\\x2dterminal\\x2dexec-ec04b1e9.scope"),
+                 QString("terminals|xdg-terminal-exec"));
+        // Omarchy's helpers belong to the desktop, unescaped.
+        QCOMPARE(place(user + "app.slice/app-graphical.slice/app-Hyprland-omarchy\\x2ddrive\\x2dautomount-546b7068.scope"),
+                 QString("desktop|omarchy-drive-automount"));
+        // The user's own services run in the background, by name.
+        QCOMPARE(place(user + "app.slice/superwhisper.service"), QString("background|superwhisper"));
+        QCOMPARE(place(user + "session.slice/wayland-wm@hyprland.desktop.service"), QString("desktop|"));
+        QCOMPARE(place("/user.slice/user-1000.slice/session-2.scope", 0), QString("desktop|"));
+        QCOMPARE(place(user + "init.scope"), QString("desktop|"));
+        // The machine's services, by their unit.
+        QCOMPARE(place("/system.slice/NetworkManager.service", 0), QString("system|NetworkManager"));
+        QCOMPARE(place("/system.slice/system-getty.slice/getty@tty1.service", 0), QString("system|getty"));
+        QCOMPARE(place("/system.slice/systemd-udevd.service/udev", 0), QString("system|systemd-udevd"));
+        QCOMPARE(place("/init.scope", 0), QString("system|"));
+        QCOMPARE(place("/", 0), QString("system|"));
+        // Without systemd, by who runs it.
+        QCOMPARE(place("", 0), QString("system|"));
+        QCOMPARE(place("", 1000), QString("apps|"));
+    }
+
+    void processesAreGroupedByAppAndService() {
+        QTemporaryDir dir;
+        const HardwareRoots roots = fakeMachine(dir.path());
+        const QString editor = roots.proc + "/" + QString::number(editorPid);
+        QVERIFY(write(editor + "/cgroup",
+                      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-Hyprland-org.example.Editor@1a2b3c4d.scope\n"));
+        QVERIFY(QDir(dir.path()).mkpath("applications"));
+        QVERIFY(write(dir.path() + "/applications/org.example.Editor.desktop",
+                      "[Desktop Entry]\nType=Application\nName=Example Editor\nExec=editor\n\n[Desktop Action new]\nName=New\n"));
+
+        Processes processes(roots.proc);
+        processes.setApplicationDirs({dir.path() + "/missing", dir.path() + "/applications"});
+        QVariantMap sampled = processes.sample(0).first().toMap();
+        QCOMPARE(sampled.value("category").toString(), QString("apps"));
+        QCOMPARE(sampled.value("group").toString(), QString("Example Editor"));
+
+        // Without a desktop entry, an app goes by the program's name; a
+        // service by its unit.
+        processes.setApplicationDirs({});
+        QCOMPARE(processes.sample(1).first().toMap().value("group").toString(), QString("editor"));
+        QVERIFY(write(editor + "/cgroup", "0::/user.slice/user-1000.slice/user@1000.service/app.slice/notes-sync.service\n"));
+        sampled = processes.sample(2).first().toMap();
+        QCOMPARE(sampled.value("category").toString(), QString("background"));
+        QCOMPARE(sampled.value("group").toString(), QString("notes-sync"));
+    }
+
+    void processModelSummarizesAndNarrowsByCategory() {
+        ProcessModel model;
+        model.setMemoryTotal(1000e6);
+        auto process = [](int pid, const QString &category, const QString &group, double cpu, double memory) {
+            return QVariantMap{{"pid", pid},   {"name", group},       {"user", "ada"},  {"command", "/bin/" + group},
+                               {"cpu", cpu},   {"memory", memory},    {"threads", 1},   {"started", pid},
+                               {"category", category}, {"group", group}};
+        };
+        model.update({process(1, "apps", "Browser", 20, 300e6), process(2, "apps", "Browser", 10, 200e6),
+                      process(3, "apps", "Editor", 1, 50e6), process(4, "system", "NetworkManager", 0, 20e6),
+                      process(5, "terminals", "bash", 0, 10e6), process(6, "terminals", "node", 6, 20e6),
+                      process(7, "apps", "Chat", 0, 100e6), process(8, "apps", "Music", 0, 1e6)});
+
+        // Every category in a fixed order, the empty ones too.
+        const QVariantList categories = model.categories();
+        QStringList keys;
+        for (const QVariant &c : categories)
+            keys << c.toMap().value("key").toString();
+        QCOMPARE(keys, QStringList({"apps", "terminals", "background", "desktop", "system"}));
+
+        const QVariantMap apps = categories[0].toMap();
+        QCOMPARE(apps.value("count").toInt(), 5);
+        QCOMPARE(apps.value("cpu").toDouble(), 31.0);
+        QCOMPARE(apps.value("memory").toDouble(), 651e6);
+        QCOMPARE(apps.value("share").toDouble(), 651.0 / 701.0);
+        QCOMPARE(apps.value("cpuLevel").toInt(), 2);
+        QCOMPARE(apps.value("memoryLevel").toInt(), 2);
+        // Its three biggest, by memory.
+        const QVariantList top = apps.value("groups").toList();
+        QCOMPARE(top.size(), 3);
+        QCOMPARE(top[0].toMap().value("name").toString(), QString("Browser"));
+        QCOMPARE(top[0].toMap().value("count").toInt(), 2);
+        QCOMPARE(top[0].toMap().value("memory").toDouble(), 500e6);
+        QCOMPARE(top[1].toMap().value("name").toString(), QString("Chat"));
+        QCOMPARE(top[2].toMap().value("name").toString(), QString("Editor"));
+        QCOMPARE(categories[2].toMap().value("count").toInt(), 0);
+        QCOMPARE(categories[2].toMap().value("share").toDouble(), 0.0);
+
+        // Narrowed to a category, then to a group in it.
+        QSignalSpy categorySpy(&model, &ProcessModel::categoryChanged);
+        QSignalSpy groupSpy(&model, &ProcessModel::groupChanged);
+        model.setCategory("terminals");
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.get(0).value("name").toString(), QString("node"));
+        model.narrow("apps", "Browser");
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.group(), QString("Browser"));
+        // The text filter works within it, and the summary still covers everything.
+        model.setFilter("2");
+        QCOMPARE(model.count(), 1);
+        model.setFilter("");
+        QCOMPARE(model.categories(), categories);
+        // A new category drops the old one's group.
+        model.setCategory("system");
+        QCOMPARE(model.group(), QString());
+        QCOMPARE(model.count(), 1);
+        model.setCategory("");
+        QCOMPARE(model.count(), 8);
+        QCOMPARE(categorySpy.count(), 4);
+        QCOMPARE(groupSpy.count(), 2);
+        // A group can't stand without its category.
+        model.setGroup("Browser");
+        QCOMPARE(model.group(), QString());
+    }
+
     void smallRatesReadInKilobytes() {
         // The tests run in English; the Translator sets the default locale.
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
@@ -1002,6 +1129,47 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!endDialog->property("visible").toBool());
         QCOMPARE(item(window->contentItem(), "processMessage")->property("text").toString(), QString());
+
+        // A card per kind of process running: the editor, an app. Clicking
+        // the card narrows the table to it, and its app to that app alone.
+        ProcessModel *model = backend.processes();
+        auto *apps = item(window->contentItem(), "category_apps");
+        QVERIFY(apps);
+        QTRY_VERIFY(apps->isVisible());
+        QVERIFY(!item(window->contentItem(), "category_system")->isVisible());
+        auto click = [window](QQuickItem *target) {
+            QTest::mouseClick(window, Qt::LeftButton, {},
+                              target->mapToScene(QPointF(target->width() / 2, target->height() - 4)).toPoint());
+        };
+        auto *chip = item(window->contentItem(), "narrowChip");
+        QVERIFY(!chip->isVisible());
+        click(apps);
+        QCOMPARE(model->category(), QString("apps"));
+        QVERIFY(chip->isVisible());
+        QCOMPARE(processCount->property("text").toString(), QString("1 of 1 shown"));
+        auto *editorGroup = item(apps, "categoryGroup");
+        QVERIFY(editorGroup);
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          editorGroup->mapToScene(QPointF(editorGroup->width() / 2, editorGroup->height() / 2)).toPoint());
+        QCOMPARE(model->group(), QString("editor"));
+        QCOMPARE(model->category(), QString("apps"));
+        // Escape steps back out, a level at a time.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(model->group(), QString());
+        QCOMPARE(model->category(), QString("apps"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(model->category(), QString());
+        QVERIFY(!chip->isVisible());
+
+        // The selected process can be ended with the mouse too.
+        auto *endButton = item(window->contentItem(), "endSelectedButton");
+        QVERIFY(endButton);
+        QTRY_VERIFY(endButton->isVisible());
+        QCOMPARE(endButton->property("text").toString(), QString("End editor…"));
+        click(endButton);
+        QTRY_VERIFY(endDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!endDialog->property("visible").toBool());
 
         QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(window->property("mode").toInt(), 0);

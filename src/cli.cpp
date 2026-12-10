@@ -31,7 +31,7 @@ int runCommandLine(const QStringList &arguments) {
         return 0;
     }
     if (args == QStringList{"--version"}) {
-        out << "rig 0.1.0\n";
+        out << "rig 0.2.0\n";
         return 0;
     }
     if (args.first() != "report") {

@@ -1189,6 +1189,86 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    // The README's picture of the Processes tab, of a made-up machine in the
+    // default palette, so it shows nobody's own processes or theme:
+    // RIG_README_SCREENSHOT=docs/processes.png build/rig_tests readmeScreenshotOfTheProcesses
+    void readmeScreenshotOfTheProcesses() {
+        const QString out = qEnvironmentVariable("RIG_README_SCREENSHOT");
+        if (out.isEmpty())
+            QSKIP("Set RIG_README_SCREENSHOT to the file to write");
+
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QTemporaryDir machine;
+        Backend backend(fakeMachine(machine.path()));
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1080, 720);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // On the tab, then the sampler stops reading the fake machine's
+        // processes, so these stay as they are.
+        QTest::keyClick(window, '4');
+        QTRY_VERIFY(backend.processes()->total() > 0);
+        backend.setProcessesShown(false);
+
+        const double mib = 1048576;
+        auto p = [](int pid, const QString &name, const QString &user, const QString &command, double cpu,
+                    double memory, const QString &category, const QString &group) {
+            return QVariantMap{{"pid", pid},         {"name", name},     {"user", user},
+                               {"command", command}, {"cpu", cpu},       {"memory", memory},
+                               {"threads", 4},       {"started", pid},   {"category", category},
+                               {"group", group.isEmpty() ? name : group}};
+        };
+        ProcessModel *model = backend.processes();
+        model->setMemoryTotal(16384 * mib);
+        model->update({
+            p(4210, "firefox", "ada", "/usr/lib/firefox/firefox", 6.4, 1180 * mib, "apps", "Firefox"),
+            p(4388, "Isolated Web Co", "ada", "/usr/lib/firefox/firefox -contentproc -isForBrowser", 3.1, 642 * mib, "apps", "Firefox"),
+            p(4401, "Isolated Web Co", "ada", "/usr/lib/firefox/firefox -contentproc -isForBrowser", 0.4, 318 * mib, "apps", "Firefox"),
+            p(4467, "RDD Process", "ada", "/usr/lib/firefox/firefox -contentproc -parentBuildID", 0.2, 96 * mib, "apps", "Firefox"),
+            p(5120, "obsidian", "ada", "/usr/lib/electron/electron /usr/lib/obsidian/app.asar", 0.6, 412 * mib, "apps", "Obsidian"),
+            p(5161, "obsidian", "ada", "/usr/lib/electron/electron --type=renderer", 0.3, 208 * mib, "apps", "Obsidian"),
+            p(5630, "spotify", "ada", "/opt/spotify/spotify", 1.2, 344 * mib, "apps", "Spotify"),
+            p(6012, "cargo", "ada", "cargo build --release", 1.8, 210 * mib, "terminals", ""),
+            p(6044, "rustc", "ada", "rustc --crate-name tracker --edition=2021 src/main.rs", 38.6, 1540 * mib, "terminals", ""),
+            p(6051, "rustc", "ada", "rustc --crate-name serde_json --edition=2021", 12.2, 486 * mib, "terminals", ""),
+            p(5902, "nvim", "ada", "nvim src/main.rs", 0.3, 88 * mib, "terminals", ""),
+            p(5871, "zsh", "ada", "-zsh", 0, 9 * mib, "terminals", ""),
+            p(5874, "zsh", "ada", "-zsh", 0, 8 * mib, "terminals", ""),
+            p(2210, "syncthing", "ada", "/usr/bin/syncthing serve --no-browser", 0.8, 132 * mib, "background", "syncthing"),
+            p(2266, "gnome-keyring-d", "ada", "/usr/bin/gnome-keyring-daemon --foreground", 0, 14 * mib, "background", "gnome-keyring-daemon"),
+            p(1304, "Hyprland", "ada", "Hyprland", 2.4, 236 * mib, "desktop", ""),
+            p(1411, "quickshell", "ada", "quickshell -p /usr/share/omarchy/shell", 0.9, 318 * mib, "desktop", ""),
+            p(1116, "pipewire", "ada", "/usr/bin/pipewire", 0.4, 18 * mib, "desktop", ""),
+            p(1118, "wireplumber", "ada", "/usr/bin/wireplumber", 0.1, 26 * mib, "desktop", ""),
+            p(1460, "xdg-desktop-por", "ada", "/usr/lib/xdg-desktop-portal", 0, 22 * mib, "desktop", ""),
+            p(1, "systemd", "root", "/sbin/init", 0, 14 * mib, "system", ""),
+            p(402, "systemd-journal", "root", "/usr/lib/systemd/systemd-journald", 0.1, 38 * mib, "system", "systemd-journald"),
+            p(688, "NetworkManager", "root", "/usr/bin/NetworkManager --no-daemon", 0.1, 21 * mib, "system", "NetworkManager"),
+            p(702, "bluetoothd", "root", "/usr/lib/bluetooth/bluetoothd", 0, 7 * mib, "system", "bluetooth"),
+            p(731, "systemd-logind", "root", "/usr/lib/systemd/systemd-logind", 0, 9 * mib, "system", "systemd-logind"),
+        });
+        // The rings fill, then settle.
+        QTest::qWait(1200);
+
+        const QImage shot = window->grabWindow();
+        QVERIFY(!shot.isNull());
+        QVERIFY2(shot.save(out), qPrintable(out));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(RigTests)

@@ -47,20 +47,20 @@ Click it for a card with a bar per part, in the same colors as Rig's cards, and 
 
 It runs `rig report --json` every 3 seconds, every 2 while the card is open, and picks sensors by key rather than label, so it works in any language. Like Rig, it leaves a sleeping NVIDIA GPU asleep and shows it as *Asleep*. It follows the Omarchy theme and language.
 
-With Rig installed, copy the widget into Omarchy's plugins and put it on the bar:
+It comes with Rig: installing Rig installs the widget too, and the first time Rig opens it puts the widget on the right of the bar. That happens once. Take the widget off the bar and Rig leaves it off. Updating Rig updates the widget, since the widget in `~/.config/omarchy/plugins/noir.rig` is a link to the installed one.
 
-```bash
-cp -r widget ~/.config/omarchy/plugins/noir.rig
-omarchy bar put noir.rig --section right
+```sh
+rig widget remove    # take it off the bar, and don't put it back
+rig widget install   # put it back
 ```
-
-To update it, copy it again; to take it off, remove it in the bar's settings or delete `~/.config/omarchy/plugins/noir.rig`.
 
 ## Command line
 
 ```sh
 rig report          # the summary and one reading of every sensor
 rig report --json   # the same, as JSON
+rig widget install  # put the bar widget on the Omarchy bar
+rig widget remove   # take it off, and don't put it back
 ```
 
 ## Build
@@ -69,7 +69,7 @@ rig report --json   # the same, as JSON
 bin/build
 bin/test
 node widget/tests/report.test.js   # the bar widget's parser
-cmake --install build --prefix ~/.local   # appears in the app launcher
+cmake --install build --prefix ~/.local   # appears in the app launcher, with the bar widget
 ```
 
 To draw the icon in the Omarchy theme's colors, as Omarchy's own apps are, add it to the papercraft and arcade icon sets and redraw the icons in the set you use:

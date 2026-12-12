@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -15,6 +16,7 @@
 #include "historygraph.h"
 #include "theme.h"
 #include "translator.h"
+#include "widgetsetup.h"
 
 int main(int argc, char *argv[]) {
     // `rig report` and friends need no display, and QGuiApplication aborts
@@ -55,6 +57,16 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // The first launch puts the bar widget on the Omarchy bar, once, after the
+    // window is up, without waiting on the omarchy command.
+    if (!qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT")) {
+        QTimer::singleShot(1500, &app, [] {
+            WidgetSetup setup;
+            setup.runOmarchy = [](const QStringList &args) { QProcess::startDetached("omarchy", args); };
+            setup.firstLaunch();
+        });
+    }
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

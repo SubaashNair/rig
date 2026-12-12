@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "noir.rig",
+  "name": "Rig",
+  "version": "1.0.0",
+  "author": "SubaashNair",
+  "description": "CPU, memory and GPU use in the bar, from Rig, with a card of clocks, temperatures and memory",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Rig",
+    "description": "CPU, memory and GPU use at a glance, with a card that opens Rig",
+    "category": "Status",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/SubaashNair/rig"
+}

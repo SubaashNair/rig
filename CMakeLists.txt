@@ -46,4 +46,9 @@ install(CODE "
     file(INSTALL \"${CMAKE_CURRENT_SOURCE_DIR}/share/rig.svg\" DESTINATION \"\${rig_icon_dir}\")
   endif()
 ")
+# The Omarchy bar widget; the app links it into ~/.config/omarchy/plugins on
+# its first launch (src/widgetsetup.h).
+install(DIRECTORY widget/ DESTINATION ${CMAKE_INSTALL_DATADIR}/rig/widget
+  PATTERN tests EXCLUDE
+  PATTERN README.md EXCLUDE)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/rig)

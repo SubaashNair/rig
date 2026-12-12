@@ -35,11 +35,32 @@ It samples every second while the window is in front and every five seconds behi
 | `?` | Show or hide the shortcuts |
 | `Q` | Quit |
 
+## Bar widget
+
+A quick look without opening the app: CPU, memory and GPU use in the Omarchy bar.
+
+![The widget in the bar, showing CPU 63%, RAM 28% and GPU 16%](docs/widget-bar.png)
+
+Click it for a card with a bar per part, in the same colors as Rig's cards, and the details under each: the processor's average clock and hottest temperature, memory used of total and swap, and the GPU's temperature, video memory and clock. A temperature turns yellow at 75 °C and red at 85 °C. **Open Rig** on the card, or a middle-click on the widget, opens Rig, or focuses it if it's already open.
+
+![The card open under the widget: a bar each for the processor, memory and GTX 1050 Ti, with their clocks, temperatures and memory, and an Open Rig button](docs/widget-card.png)
+
+It runs `rig report --json` every 3 seconds, every 2 while the card is open, and picks sensors by key rather than label, so it works in any language. Like Rig, it leaves a sleeping NVIDIA GPU asleep and shows it as *Asleep*. It follows the Omarchy theme and language.
+
+It comes with Rig: installing Rig installs the widget too, and the first time Rig opens it puts the widget on the right of the bar. That happens once. Take the widget off the bar and Rig leaves it off. Updating Rig updates the widget, since the widget in `~/.config/omarchy/plugins/noir.rig` is a link to the installed one.
+
+```sh
+rig widget remove    # take it off the bar, and don't put it back
+rig widget install   # put it back
+```
+
 ## Command line
 
 ```sh
 rig report          # the summary and one reading of every sensor
 rig report --json   # the same, as JSON
+rig widget install  # put the bar widget on the Omarchy bar
+rig widget remove   # take it off, and don't put it back
 ```
 
 ## Build
@@ -47,7 +68,8 @@ rig report --json   # the same, as JSON
 ```sh
 bin/build
 bin/test
-cmake --install build --prefix ~/.local   # appears in the app launcher
+node widget/tests/report.test.js   # the bar widget's parser
+cmake --install build --prefix ~/.local   # appears in the app launcher, with the bar widget
 ```
 
 To draw the icon in the Omarchy theme's colors, as Omarchy's own apps are, add it to the papercraft and arcade icon sets and redraw the icons in the set you use:

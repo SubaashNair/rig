@@ -58,3 +58,8 @@ jobs:
 
       - name: Test
         run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+
+      - name: Test the bar widget's parser
+        run: |
+          pacman -S --noconfirm --needed nodejs
+          node widget/tests/report.test.js

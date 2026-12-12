@@ -1,0 +1,20 @@
+{
+  "cpu": "CPU",
+  "ram": "RAM",
+  "gpu": "GPU",
+  "title": "Rig",
+  "open": "Open Rig",
+  "processor": "Processor",
+  "memory": "Memory",
+  "graphics": "Graphics",
+  "usedOf": "%1 of %2 GiB",
+  "swap": "Swap %1 GiB",
+  "vram": "VRAM %1 MiB",
+  "asleep": "Asleep",
+  "noGpu": "No GPU load reading",
+  "missing": "Rig isn't installed, or rig report failed",
+  "loading": "Reading…",
+  "footer": "From rig report, every %1 s",
+  "tooltip": "CPU %1% · RAM %2% · GPU %3",
+  "tooltip.missing": "Rig: no reading"
+}

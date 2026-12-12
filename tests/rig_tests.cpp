@@ -26,6 +26,7 @@
 #include "sensorsection.h"
 #include "theme.h"
 #include "translator.h"
+#include "widgetsetup.h"
 
 namespace {
 
@@ -33,6 +34,24 @@ bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
+
+// A scratch home with Omarchy set up and the widget installed, and the
+// omarchy commands recorded instead of run.
+struct WidgetHome {
+    QTemporaryDir dir;
+    WidgetSetup setup;
+    QList<QStringList> commands;
+    WidgetHome() {
+        QDir(dir.path()).mkpath("home/.config/omarchy");
+        QDir(dir.path()).mkpath("share/rig/widget");
+        write(dir.path() + "/share/rig/widget/manifest.json", "{\"id\": \"noir.rig\"}\n");
+        setup.home = dir.path() + "/home";
+        setup.stateDir = dir.path() + "/state/rig";
+        setup.widgetDir = dir.path() + "/share/rig/widget";
+        setup.omarchyFound = true;
+        setup.runOmarchy = [this](const QStringList &args) { commands << args; };
+    }
+};
 
 int lines(const QString &path) {
     QFile file(path);
@@ -825,11 +844,77 @@ private slots:
         QCOMPARE(SensorModel::level("%", 99), 0);
     }
 
+    void widgetIsPlacedOnTheFirstLaunchOnly() {
+        WidgetHome h;
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::Placed);
+        QVERIFY(QFileInfo(h.setup.pluginDir()).isSymLink());
+        QCOMPARE(QFileInfo(h.setup.pluginDir()).symLinkTarget(), h.setup.widgetDir);
+        QCOMPARE(h.commands, (QList<QStringList>{{"bar", "put", "noir.rig", "--section", "right"}}));
+
+        // Taken off the bar by hand: the next launch leaves it off.
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::AlreadyDone);
+        QCOMPARE(h.commands.size(), 1);
+    }
+
+    void widgetRepairsALinkToAMovedInstall() {
+        WidgetHome h;
+        h.setup.firstLaunch();
+        const QString old = h.setup.widgetDir;
+        QDir(h.dir.path()).mkpath("usr/share/rig/widget");
+        write(h.dir.path() + "/usr/share/rig/widget/manifest.json", "{}\n");
+        h.setup.widgetDir = h.dir.path() + "/usr/share/rig/widget";
+        QDir(old).removeRecursively();
+
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::AlreadyDone);
+        QCOMPARE(QFileInfo(h.setup.pluginDir()).symLinkTarget(), h.setup.widgetDir);
+        QCOMPARE(h.commands.size(), 1); // repaired, not put on the bar again
+    }
+
+    void widgetLeavesTheUsersOwnCopy() {
+        WidgetHome h;
+        QDir().mkpath(h.setup.pluginDir());
+        write(h.setup.pluginDir() + "/manifest.json", "{\"mine\": true}\n");
+
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::Placed);
+        QVERIFY(!QFileInfo(h.setup.pluginDir()).isSymLink());
+        QCOMPARE(h.setup.remove(), WidgetSetup::UsersOwnCopy);
+        QVERIFY(QFileInfo::exists(h.setup.pluginDir() + "/manifest.json"));
+        QCOMPARE(h.commands.size(), 1); // never omarchy plugin remove on a real folder
+    }
+
+    void widgetRemovedStaysRemoved() {
+        WidgetHome h;
+        h.setup.firstLaunch();
+        QCOMPARE(h.setup.remove(), WidgetSetup::Removed);
+        QVERIFY(!QFileInfo(h.setup.pluginDir()).isSymLink());
+        QVERIFY(QFileInfo::exists(h.setup.widgetDir + "/manifest.json")); // the install is untouched
+        QCOMPARE(h.commands.last(), (QStringList{"plugin", "remove", "noir.rig", "--yes"}));
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::AlreadyDone);
+
+        // Asked for again, it comes back.
+        QCOMPARE(h.setup.install(), WidgetSetup::Placed);
+        QVERIFY(QFileInfo(h.setup.pluginDir()).isSymLink());
+    }
+
+    void widgetNeedsOmarchyAndTheInstalledWidget() {
+        WidgetHome h;
+        h.setup.omarchyFound = false;
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::NotOmarchy);
+        h.setup.omarchyFound = true;
+        h.setup.widgetDir.clear();
+        QCOMPARE(h.setup.firstLaunch(), WidgetSetup::NoWidget);
+        QVERIFY(h.commands.isEmpty());
+        QVERIFY(!QFileInfo::exists(h.setup.pluginDir()));
+        QVERIFY(!QFileInfo::exists(h.setup.markPath())); // tried again once it's installed
+    }
+
     void commandLineAnswersWithoutAWindow() {
         QCOMPARE(runCommandLine({"rig"}), -1);
         QCOMPARE(runCommandLine({"rig", "--version"}), 0);
         QCOMPARE(runCommandLine({"rig", "frobnicate"}), 1);
         QCOMPARE(runCommandLine({"rig", "report", "--yaml"}), 1);
+        QCOMPARE(runCommandLine({"rig", "widget"}), 1);
+        QCOMPARE(runCommandLine({"rig", "widget", "frobnicate"}), 1);
     }
 
     void themeFallsBack() {
